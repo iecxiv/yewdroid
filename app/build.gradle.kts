@@ -42,8 +42,8 @@ android {
         applicationId = "iecxiv.yewdroid"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10004
-        versionName = "1.0.4"
+        versionCode = 10005
+        versionName = "1.0.5"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     compileOptions {
