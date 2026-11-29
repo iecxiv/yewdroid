@@ -54,6 +54,16 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayerError(error: PlaybackException) {
                 AndroidStreamSources.report(error)
             }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                // A track that ends by itself stays loaded in the ended state while yewtube looks up the next
+                // one, which can take many seconds. Anything that asks the player to play in that state (the
+                // notification, a headset button, the car) would start the finished track again. yewtube
+                // always follows with either a new track (play) or a stop, so the finished one is dropped.
+                if (state == Player.STATE_ENDED && TerminalHub.playing.value) {
+                    player.clearMediaItems()
+                }
+            }
         })
         TerminalHub.registerPlayer(player)
         val activityIntent = Intent(this, MainActivity::class.java).apply {

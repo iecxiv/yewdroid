@@ -41,6 +41,22 @@ private fun lengthLabel(seconds: Int): String {
 }
 
 /**
+ * Size of the artwork shown in the expanded player when there is no video. Like the video, it never takes more
+ * than a third of the screen height, so the progress bar and the controls below stay on screen. In landscape
+ * it is smaller still (96 dp at most), because the header, the title and the controls already take most of
+ * the height.
+ */
+@Composable
+private fun artworkBoxModifier(landscape: Boolean): Modifier {
+    val third = (LocalConfiguration.current.screenHeightDp / 3).dp
+    return if (landscape) {
+        Modifier.height(minOf(96.dp, third)).aspectRatio(16f / 9f)
+    } else {
+        Modifier.heightIn(max = third).aspectRatio(16f / 9f)
+    }
+}
+
+/**
  * Compact player shown at the bottom of the native client while something plays. With a video track it shows
  * the video in miniature where the artwork would be.
  */
@@ -170,7 +186,10 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
         }
         Column(Modifier.padding(horizontal = 16.dp)) {
             if (!videoOn) {
-                Thumbnail(current?.id.orEmpty(), Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                // The artwork has the same height limit as the video (see artworkBoxModifier).
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Thumbnail(current?.id.orEmpty(), artworkBoxModifier(landscape))
+                }
                 Spacer(Modifier.height(12.dp))
             } else {
                 Spacer(Modifier.height(8.dp))
