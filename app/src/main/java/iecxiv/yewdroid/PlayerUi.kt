@@ -16,11 +16,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -41,18 +46,68 @@ private fun lengthLabel(seconds: Int): String {
 }
 
 /**
- * Size of the artwork shown in the expanded player when there is no video. Like the video, it never takes more
- * than a third of the screen height, so the progress bar and the controls below stay on screen. In landscape
- * it is smaller still (96 dp at most), because the header, the title and the controls already take most of
- * the height.
+ * Size of the artwork shown in the expanded player in portrait when there is no video. Like the video, it never
+ * takes more than a third of the screen height, so the progress bar and the controls below stay on screen. In
+ * landscape without video the artwork is laid out beside the controls instead (see PlayerScreen).
  */
 @Composable
-private fun artworkBoxModifier(landscape: Boolean): Modifier {
+private fun artworkBoxModifier(): Modifier {
     val third = (LocalConfiguration.current.screenHeightDp / 3).dp
-    return if (landscape) {
-        Modifier.height(minOf(96.dp, third)).aspectRatio(16f / 9f)
-    } else {
-        Modifier.heightIn(max = third).aspectRatio(16f / 9f)
+    return Modifier.heightIn(max = third).aspectRatio(16f / 9f)
+}
+
+/** Title of the track and, under it, the channel or the "getting the video" notice. */
+@Composable
+private fun TrackTitle(title: String, loadingPlay: Boolean, author: String, titleLines: Int) {
+    Text(
+        title, maxLines = titleLines, overflow = TextOverflow.Ellipsis,
+        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, color = Color.White)
+    )
+    if (loadingPlay) {
+        // The next track is being found: say so here too, since this panel covers the client's notice.
+        Text(
+            stringResource(R.string.client_loading_track),
+            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = ACCENT)
+        )
+    } else if (author.isNotEmpty()) {
+        Text(
+            author,
+            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
+        )
+    }
+}
+
+/** Previous, back 10 s, play/pause, forward 10 s, next and stop. */
+@Composable
+private fun TransportControls(audioOn: Boolean) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = { TerminalHub.control("prev") }) {
+            Icon(Icons.Filled.SkipPrevious, stringResource(R.string.player_previous), tint = FG)
+        }
+        IconButton(onClick = { TerminalHub.control("seekb") }) {
+            Icon(Icons.Filled.Replay10, stringResource(R.string.player_back10), tint = FG)
+        }
+        IconButton(onClick = { TerminalHub.control("toggle") }, modifier = Modifier.size(56.dp)) {
+            Icon(
+                if (audioOn) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = stringResource(if (audioOn) R.string.player_pause else R.string.player_play),
+                tint = ACCENT,
+                modifier = Modifier.size(40.dp)
+            )
+        }
+        IconButton(onClick = { TerminalHub.control("seekf") }) {
+            Icon(Icons.Filled.Forward10, stringResource(R.string.player_forward10), tint = FG)
+        }
+        IconButton(onClick = { TerminalHub.control("next") }) {
+            Icon(Icons.Filled.SkipNext, stringResource(R.string.player_next), tint = FG)
+        }
+        IconButton(onClick = { TerminalHub.control("stop") }) {
+            Icon(Icons.Filled.Stop, stringResource(R.string.player_stop), tint = FG)
+        }
     }
 }
 
@@ -137,7 +192,8 @@ fun MiniPlayer(onOpen: () -> Unit) {
 /**
  * Full player: the video (or the artwork), progress, controls and the playback queue. It covers the client area,
  * so the video appears and goes away with this panel and the tabs below never move. The header stays in place
- * and only the queue scrolls.
+ * and only the queue scrolls. In landscape without video the artwork goes to the left of the title, the
+ * progress bar and the controls, and is as tall as that block.
  */
 @Composable
 fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifier = Modifier) {
@@ -152,9 +208,13 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
     val repeat by TerminalHub.repeat.collectAsState()
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val current = queue.items.getOrNull(queue.index)
+    val author = current?.author.orEmpty()
     // The entry marked in the queue: the one just chosen while its video loads, else the one playing.
     val marked = pendingIndex ?: queue.index
     val listState = rememberLazyListState()
+    // Height (px) of the title, progress bar and controls block, which the artwork copies in landscape.
+    var blockHeight by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
     // Keeps the marked entry in view, so a change made with next or previous can be seen.
     LaunchedEffect(marked, queue.items.size) {
         if (marked in queue.items.indices) listState.animateScrollToItem(marked)
@@ -184,65 +244,37 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 }
             }
         }
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            if (!videoOn) {
-                // The artwork has the same height limit as the video (see artworkBoxModifier).
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Thumbnail(current?.id.orEmpty(), artworkBoxModifier(landscape))
+        if (landscape && !videoOn) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Box(
+                    Modifier.height(with(density) { blockHeight.toDp() }).aspectRatio(16f / 9f)
+                        .background(Color.Black)
+                ) {
+                    Thumbnail(current?.id.orEmpty(), Modifier.fillMaxSize())
                 }
-                Spacer(Modifier.height(12.dp))
-            } else {
-                Spacer(Modifier.height(8.dp))
-            }
-            Text(
-                title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, color = Color.White)
-            )
-            if (loadingPlay) {
-                // The next track is being found: say so here too, since this panel covers the client's notice.
-                Text(
-                    stringResource(R.string.client_loading_track),
-                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = ACCENT)
-                )
-            } else {
-                val author = current?.author.orEmpty()
-                if (author.isNotEmpty()) {
-                    Text(
-                        author,
-                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
-                    )
+                Column(
+                    Modifier.weight(1f).padding(start = 12.dp).onSizeChanged { blockHeight = it.height }
+                ) {
+                    TrackTitle(title, loadingPlay, author, titleLines = 1)
+                    SeekBar(Modifier.fillMaxWidth())
+                    TransportControls(audioOn)
                 }
             }
-        }
-        SeekBar(Modifier.fillMaxWidth())
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = { TerminalHub.control("prev") }) {
-                Icon(Icons.Filled.SkipPrevious, stringResource(R.string.player_previous), tint = FG)
+        } else {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                if (!videoOn) {
+                    // The artwork has the same height limit as the video (see artworkBoxModifier).
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Thumbnail(current?.id.orEmpty(), artworkBoxModifier())
+                    }
+                    Spacer(Modifier.height(12.dp))
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                }
+                TrackTitle(title, loadingPlay, author, titleLines = 2)
             }
-            IconButton(onClick = { TerminalHub.control("seekb") }) {
-                Icon(Icons.Filled.Replay10, stringResource(R.string.player_back10), tint = FG)
-            }
-            IconButton(onClick = { TerminalHub.control("toggle") }, modifier = Modifier.size(56.dp)) {
-                Icon(
-                    if (audioOn) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = stringResource(if (audioOn) R.string.player_pause else R.string.player_play),
-                    tint = ACCENT,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
-            IconButton(onClick = { TerminalHub.control("seekf") }) {
-                Icon(Icons.Filled.Forward10, stringResource(R.string.player_forward10), tint = FG)
-            }
-            IconButton(onClick = { TerminalHub.control("next") }) {
-                Icon(Icons.Filled.SkipNext, stringResource(R.string.player_next), tint = FG)
-            }
-            IconButton(onClick = { TerminalHub.control("stop") }) {
-                Icon(Icons.Filled.Stop, stringResource(R.string.player_stop), tint = FG)
-            }
+            SeekBar(Modifier.fillMaxWidth())
+            TransportControls(audioOn)
         }
         // Queue title with the shuffle and repeat buttons.
         Row(
