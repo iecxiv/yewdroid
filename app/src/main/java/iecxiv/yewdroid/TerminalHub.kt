@@ -4,8 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.SurfaceView
-import androidx.compose.ui.text.AnnotatedString
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -26,7 +26,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Longest a play request is considered pending (ms): the first extraction of a video can take a while. */
 private const val PLAY_PENDING_MS = 45_000L
@@ -64,9 +63,6 @@ class HubSink : TermSink {
 }
 
 object TerminalHub {
-    private val buffer = TermBuffer()
-    private val _lines = MutableStateFlow<List<AnnotatedString>>(emptyList())
-    val lines: StateFlow<List<AnnotatedString>> = _lines
     private val _client = MutableStateFlow(ClientState())
     val client: StateFlow<ClientState> = _client
     private val _queue = MutableStateFlow(QueueState())
@@ -108,7 +104,6 @@ object TerminalHub {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val main = Handler(Looper.getMainLooper())
-    private val pending = AtomicBoolean(false)
     private val sizes = Channel<Pair<Int, Int>>(Channel.CONFLATED)
     @Volatile private var py: PyObject? = null
     @Volatile private var exo: ExoPlayer? = null
@@ -118,8 +113,6 @@ object TerminalHub {
     @Volatile private var background = false
     /** True once the current track was reported to Python as started (it then goes to the history). */
     @Volatile private var startReported = false
-    /** True once a command was typed in the terminal: the list yewtube holds may no longer be the client's. */
-    @Volatile private var terminalTouched = false
     /** Where to resume the track that is started again after the "show video" setting changed, and its title. */
     @Volatile private var resumeMs = 0L
     @Volatile private var resumeTitle = ""
@@ -236,9 +229,9 @@ object TerminalHub {
     }
 
     /**
-     * Keeps the screen from turning off while a video is showing and playing in the terminal, the expanded
-     * player or fullscreen. It may turn off when the video is paused, the track is audio only, or the video
-     * is only in the mini player. Runs on the main thread, where the views live.
+     * Keeps the screen from turning off while a video is showing and playing in the expanded player or
+     * fullscreen. It may turn off when the video is paused, the track is audio only, or the video is only in
+     * the mini player. Runs on the main thread, where the views live.
      */
     private fun updateKeepScreenOn() {
         surface?.keepScreenOn = audioOn.value && videoOn.value && playing.value && !miniVideo
@@ -328,38 +321,11 @@ object TerminalHub {
         background = on
     }
 
-    /** Whether a terminal command was typed since the client screen was last built; reading it clears it. */
-    fun takeTerminalTouched(): Boolean {
-        val value = terminalTouched
-        terminalTouched = false
-        return value
-    }
-
-    fun setTranslated(ctx: Context, on: Boolean) {
-        if (!translationAvailable.value) return
-        translated.value = on
-        TerminalPreferences.saveTranslateOutput(ctx, on)
-        scope.launch {
-            runCatching {
-                Python.getInstance().getModule("android_i18n").callAttr("set_enabled", on)
-                py?.callAttr("request_redraw")
-            }
-        }
-    }
-
-    /** Changes the language the terminal output is translated to ("system" or a language code). */
-    fun setLanguage(ctx: Context, choice: String) {
-        TerminalPreferences.saveTerminalLanguage(ctx, choice)
-        if (!sessionStarted.value) return
-        scope.launch {
-            runCatching {
-                val i18n = Python.getInstance().getModule("android_i18n")
-                translationAvailable.value =
-                    i18n.callAttr("configure", tagFor(choice), translated.value).toBoolean()
-                py?.callAttr("request_redraw")
-            }
-        }
-    }
+    /**
+     * There is no terminal any more, so nothing is typed in it: the client's lists never change behind its back.
+     * Kept only until the client stops asking.
+     */
+    fun takeTerminalTouched(): Boolean = false
 
     private suspend fun tick() {
         while (true) {
@@ -390,15 +356,10 @@ object TerminalHub {
         }
     }
 
+    /** What yewtube and the app used to print in the terminal now goes to Logcat (tag TerminalHub). */
     fun onWrite(s: String) {
-        buffer.append(s)
-        if (pending.compareAndSet(false, true)) {
-            scope.launch {
-                delay(40)
-                pending.set(false)
-                _lines.value = buffer.snapshot()
-            }
-        }
+        val line = s.replace(Regex("\u001b\\[[0-9;?]*[A-Za-z]"), "").trim()
+        if (line.isNotEmpty()) Log.d("TerminalHub", line)
     }
 
     /** Called when yewtube waits for a command: refresh the native client's results and playlists. */
@@ -424,9 +385,8 @@ object TerminalHub {
     }
 
     /**
-     * Sends a yewtube command from the native client without echoing it in the terminal. The results the
-     * client shows may change with it, so the "same result tapped again" memory of [runPlay] and the mark on
-     * the tapped result are dropped.
+     * Sends a yewtube command from the native client. The results the client shows may change with it, so the
+     * "same result tapped again" memory of [runPlay] and the mark on the tapped result are dropped.
      */
     fun runCommand(line: String) {
         setPendingLine(null)
@@ -708,17 +668,6 @@ object TerminalHub {
 
     private fun event(action: String) {
         scope.launch { runCatching { py?.callAttr("player_event", action) } }
-    }
-
-    fun sendLine(line: String) {
-        terminalTouched = true
-        onWrite(line + "\n")
-        scope.launch { runCatching { py?.callAttr("send", line) } }
-    }
-
-    fun interrupt() {
-        if (playing.value) event("stop")
-        else scope.launch { runCatching { py?.callAttr("interrupt") } }
     }
 
     fun seekTo(ms: Long) {
