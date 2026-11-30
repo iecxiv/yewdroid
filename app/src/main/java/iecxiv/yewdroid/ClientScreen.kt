@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -413,7 +415,9 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             if (searchTab && atRoot) {
                 Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(query, { query = it },
-                        modifier = Modifier.weight(1f).onFocusChanged { focused = it.hasFocus }.padding(10.dp),
+                        modifier = Modifier.weight(1f)
+                            .border(1.dp, if (focused) ACCENT else MUTED, RoundedCornerShape(6.dp))
+                            .onFocusChanged { focused = it.hasFocus }.padding(10.dp),
                         singleLine = true,
                         textStyle = androidx.compose.ui.text.TextStyle(color = FG, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -564,7 +568,7 @@ private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean
         if (!item.isPlaylist) {
             Box(Modifier.width(120.dp).aspectRatio(16f / 9f)) {
                 Thumbnail(item.id, Modifier.fillMaxSize())
-                if (item.lengthSec > 0 && (columns == null || "time" in columns)) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
+                if (item.lengthSec > 0) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).background(Color(0xCC000000)).padding(3.dp))
             }
             Spacer(Modifier.width(10.dp))
