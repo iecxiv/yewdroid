@@ -39,6 +39,12 @@ def snapshot():
             options.append(entry)
         except Exception:
             _log()
+    try:
+        import yt_term
+        options.append({"key": "LOWRES", "kind": "choice", "flag": False,
+                        "value": str(yt_term.lowres_mode()), "options": ["up", "audio"]})
+    except Exception:
+        _log()
     encoders = [{"index": index, "name": str(preset.get("name", index)), "ext": str(preset.get("ext", ""))}
                 for index, preset in enumerate(g.encoders)]
     try:

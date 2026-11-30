@@ -1,36 +1,31 @@
 package iecxiv.yewdroid
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -38,886 +33,613 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.chaquo.python.Python
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import org.schabi.newpipe.extractor.Page
 import java.net.HttpURLConnection
 import java.net.URL
 
 private val FG = Color(0xFFDCDFE4)
 private val ACCENT = Color(0xFF98C379)
 private val MUTED = Color(0xFF7F848E)
-
-/** Virtual screen the yewtube session uses while the native client is shown (sets the page size). */
-private const val CLIENT_COLS = 100
-private const val CLIENT_ROWS = 24
-
-/** Longest the old list stays hidden while waiting for the new one (ms). */
-private const val STALE_TIMEOUT_MS = 8000L
-
-/** Tabs of the native client. */
-private enum class Section(val label: Int) {
-    SEARCH(R.string.client_tab_search),
-    PLAYLISTS(R.string.client_tab_playlists),
-    HISTORY(R.string.client_tab_history),
-    DOWNLOADS(R.string.dl_tab)
-}
-
-/**
- * What the client knew when its screen was last closed. The screen is rebuilt when switching to the terminal
- * and back, but the yewtube session (and the list it holds) lives on, so the screen must pick up from here.
- * The logic lives here, outside the composable, to keep that function small.
- */
-private object ClientMemory {
-    var section: Section? = null
-    var query = ""
-    var openedPlaylist: String? = null
-    var resultsFrom: Section = Section.SEARCH
-    var lastQuery = ""
-    var searchKept = false
-    var startupDone = false
-
-    /** The tab to show: the one that was open, or else the one chosen in Settings. */
-    fun initialSection(ctx: Context): Section {
-        val remembered = section
-        if (remembered != null) return remembered
-        return when (UiPrefs.defaultTab(ctx)) {
-            UiPrefs.TAB_PLAYLISTS -> Section.PLAYLISTS
-            UiPrefs.TAB_HISTORY -> Section.HISTORY
-            else -> Section.SEARCH
-        }
-    }
-
-    /**
-     * Commands typed in the terminal change the list yewtube holds without the client knowing: if any were
-     * typed, what was remembered about that list is dropped. Returns whether any were typed.
-     */
-    fun takeTerminalTouch(): Boolean {
-        val touched = TerminalHub.takeTerminalTouched()
-        if (touched) {
-            resultsFrom = Section.SEARCH
-            searchKept = false
-            openedPlaylist = null
-        }
-        return touched
-    }
-
-    /** Keeps the screen's state; the tab and typed text only if the app is not closing. */
-    fun save(
-        finishing: Boolean, currentSection: Section, currentQuery: String, currentPlaylist: String?,
-        from: Section, last: String, kept: Boolean, started: Boolean
-    ) {
-        resultsFrom = from
-        lastQuery = last
-        searchKept = kept
-        if (finishing) {
-            section = null
-            query = ""
-            openedPlaylist = null
-            startupDone = false
-        } else {
-            section = currentSection
-            query = currentQuery
-            openedPlaylist = currentPlaylist
-            startupDone = started
-        }
-    }
-}
-
-private fun Context.activityFinishing(): Boolean {
-    var current = this
-    while (current is ContextWrapper) {
-        if (current is Activity) return current.isFinishing
-        current = current.baseContext
-    }
-    return false
-}
-
-/**
- * yewtube selection for result n: "n-" plays n and queues the rest of the page, "n" plays only n.
- */
-private fun selection(n: Int, queueRest: Boolean) = if (queueRest) "$n-" else "$n"
-
-/** Menu actions before the downloads: label to the yewtube command for result number n. */
-private val PLAY_ACTIONS: List<Pair<Int, (Int, Boolean) -> String>> = listOf(
-    R.string.client_play_audio to { n, queueRest -> "${selection(n, queueRest)} -a" },
-    R.string.client_play_video to { n, queueRest -> "${selection(n, queueRest)} -w" }
-)
-
-/** Menu actions after "Add to playlist". */
-private val OTHER_ACTIONS: List<Pair<Int, (Int, Boolean) -> String>> = listOf(
-    R.string.client_share to { n, _ -> "share $n" },
-    R.string.client_open_with to { n, _ -> "openwith $n" }
-)
-
 private val thumbnails = LruCache<String, ImageBitmap>(120)
 
-/** Asks the Python session whether the search results are being kept aside (see android_views.py). */
-private fun pythonKeepsSearch(): Boolean = runCatching {
-    Python.getInstance().getModule("android_views").callAttr("has_stash").toBoolean()
-}.getOrDefault(false)
+/** What the results area showed before opening a playlist or a channel, to go back to it. */
+private class Frame(val items: List<NpItem>, val next: Page?, val playlist: String?, val channel: NpChannel?,
+    val pendingChannel: String?, val tab: Int, val title: String)
 
-/** The yewtube "order" option (the same one as in Settings), or null when it cannot be read. */
-private fun loadOrder(): ConfigOption? = parseConfigState(
-    Python.getInstance().getModule("android_settings").callAttr("snapshot").toString()
-).options.firstOrNull { it.key == "ORDER" }
+/** Process-scoped results and jobs survive rotation and fullscreen transitions. */
+private object NativeResults {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    var items by mutableStateOf<List<NpItem>>(emptyList())
+    var next by mutableStateOf<Page?>(null)
+    var query by mutableStateOf("")
+    var playlist by mutableStateOf<String?>(null)
+    var channel by mutableStateOf<NpChannel?>(null)
+    var pendingChannel by mutableStateOf<String?>(null)
+    var tab by mutableIntStateOf(0)
+    var filter by mutableStateOf("all")
+    var title by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    private val stack = ArrayList<Frame>()
+    private var generation = 0
 
-private fun saveOrder(value: String): Boolean = JSONObject(
-    Python.getInstance().getModule("android_settings").callAttr("set_value", "ORDER", value).toString()
-).optBoolean("ok")
+    /** True while showing search results (not inside a playlist or a channel). */
+    val atRoot: Boolean get() = playlist == null && channel == null && pendingChannel == null
+
+    private fun push() {
+        stack.add(Frame(items, next, playlist, channel, pendingChannel, tab, title))
+    }
+
+    private fun clearView() {
+        items = emptyList()
+        next = null
+    }
+
+    fun search(text: String) {
+        query = text
+        stack.clear()
+        playlist = null
+        channel = null
+        pendingChannel = null
+        tab = 0
+        title = ""
+        clearView()
+        request(false)
+    }
+
+    fun open(item: NpItem) {
+        if (item.isChannel) {
+            openChannel(item.url, item.title)
+        } else {
+            push()
+            playlist = item.url
+            channel = null
+            pendingChannel = null
+            title = item.title
+            clearView()
+            request(false)
+        }
+    }
+
+    fun openChannel(url: String, name: String) {
+        push()
+        playlist = null
+        channel = null
+        pendingChannel = url
+        tab = 0
+        title = name
+        clearView()
+        request(false)
+    }
+
+    fun selectTab(index: Int) {
+        if (channel == null || index == tab) return
+        tab = index
+        clearView()
+        request(false)
+    }
+
+    fun back() {
+        generation++
+        val frame = stack.removeLastOrNull()
+        if (frame != null) {
+            items = frame.items
+            next = frame.next
+            playlist = frame.playlist
+            channel = frame.channel
+            pendingChannel = frame.pendingChannel
+            tab = frame.tab
+            title = frame.title
+        } else {
+            playlist = null
+            channel = null
+            pendingChannel = null
+            title = ""
+            clearView()
+        }
+        busy = false
+        error = null
+    }
+
+    fun more() {
+        if (!busy && next != null && error == null) request(true)
+    }
+
+    fun retry() { if (!busy) request(items.isNotEmpty() && next != null) }
+
+    private fun request(more: Boolean) {
+        val ticket = ++generation
+        val url = playlist
+        val text = query
+        val page = next
+        val known = channel
+        val pending = pendingChannel
+        val tabIndex = tab
+        val activeFilter = filter
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val current = known ?: pending?.let { NewPipeClient.channel(it) }
+                if (current != null && known == null && ticket == generation) {
+                    channel = current
+                    pendingChannel = null
+                    title = current.name
+                    tab = current.defaultTab
+                }
+                val index = if (known == null && current != null) current.defaultTab else tabIndex
+                val result = when {
+                    url != null && more && page != null -> NewPipeClient.playlistMore(url, page)
+                    url != null -> NewPipeClient.playlist(url)
+                    current != null -> {
+                        val selected = current.tabs.getOrNull(index)
+                        when {
+                            selected == null -> NpPage(emptyList(), null)
+                            more && page != null -> NewPipeClient.channelTabMore(selected, page)
+                            else -> NewPipeClient.channelTab(selected)
+                        }
+                    }
+                    more && page != null -> NewPipeClient.searchMore(text, page, activeFilter)
+                    else -> NewPipeClient.search(text, activeFilter)
+                }
+                if (ticket == generation) {
+                    items = if (more) (items + result.items).distinctBy { it.id } else result.items
+                    next = result.next
+                    if (url != null && result.title.isNotBlank()) title = result.title
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (ticket == generation) error = failure.message ?: failure.javaClass.simpleName
+            } finally {
+                if (ticket == generation) busy = false
+            }
+        }
+    }
+}
+
+private fun LibraryTrack.asItem() = NpItem(id, title, author, lengthSec, channelUrl = channelUrl)
+private fun NpItem.asTrack() = LibraryTrack(id, title, lengthSec, author, channelUrl)
 
 @Composable
-private fun orderName(value: String): String = stringResource(
-    when (value) {
-        "date" -> R.string.orderui_date
-        "views" -> R.string.orderui_views
-        "title" -> R.string.orderui_title
-        else -> R.string.orderui_relevance
+private fun channelTabLabel(filter: String): String = when (filter) {
+    "videos" -> stringResource(R.string.ns_filter_videos)
+    "playlists" -> stringResource(R.string.ns_filter_playlists)
+    "channels" -> stringResource(R.string.ns_filter_channels)
+    "albums" -> stringResource(R.string.ns_filter_albums)
+    "tracks" -> stringResource(R.string.ns_filter_songs)
+    "shorts" -> stringResource(R.string.ns_channel_shorts)
+    "livestreams" -> stringResource(R.string.ns_channel_live)
+    else -> filter
+}
+
+@Composable
+private fun FilterHeader(text: String) {
+    Text(text, color = MUTED, fontSize = 14.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+}
+
+@Composable
+private fun FilterRow(value: String, label: Int, current: String, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onPick(value) }.padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(label), modifier = Modifier.weight(1f))
+        RadioButton(current == value, onClick = null)
     }
-)
+}
+
+/** The search filters: YouTube (all, videos, channels, playlists) and YouTube Music (songs, videos, albums, playlists). */
+@Composable
+private fun SearchFilterDialog(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss,
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                FilterHeader("YouTube")
+                FilterRow("all", R.string.ns_filter_all, current, onPick)
+                FilterRow("videos", R.string.ns_filter_videos, current, onPick)
+                FilterRow("channels", R.string.ns_filter_channels, current, onPick)
+                FilterRow("playlists", R.string.ns_filter_playlists, current, onPick)
+                FilterHeader("YouTube Music")
+                FilterRow("music_songs", R.string.ns_filter_songs, current, onPick)
+                FilterRow("music_videos", R.string.ns_filter_videos, current, onPick)
+                FilterRow("music_albums", R.string.ns_filter_albums, current, onPick)
+                FilterRow("music_playlists", R.string.ns_filter_playlists, current, onPick)
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) } })
+}
 
 @Composable
 fun ClientScreen(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val state by TerminalHub.client.collectAsState()
+    val ready by LibraryStore.ready.collectAsState()
+    val migration by LibraryMigration.state.collectAsState()
+    val storeError by LibraryStore.error.collectAsState()
+    val playlists by LibraryStore.playlists.collectAsState()
+    val history by LibraryStore.history.collectAsState()
+    val loading by TerminalHub.loadingPlay.collectAsState()
     val downloads by DownloadHub.downloads.collectAsState()
     val formats by DownloadHub.formats.collectAsState()
-    val loadingPlay by TerminalHub.loadingPlay.collectAsState()
-    // Number of the result tapped while its video loads: that row is marked in green.
-    val pendingResult by TerminalHub.pendingResult.collectAsState()
-    val activeDownloads = downloads.items.count { it.active }
-    val terminalTouched = remember { ClientMemory.takeTerminalTouch() }
-    var query by rememberSaveable { mutableStateOf(ClientMemory.query) }
-    // The tab chosen in Settings is the one shown when the client opens; coming back from the terminal it is
-    // the tab that was open.
-    var section by rememberSaveable { mutableStateOf(ClientMemory.initialSection(ctx)) }
-    // Which tab produced the results yewtube currently holds (history and playlists replace the search results).
-    var resultsFrom by rememberSaveable { mutableStateOf(ClientMemory.resultsFrom) }
-    // The history of a startup tab set to History is loaded once the session is ready.
-    var startupDone by rememberSaveable { mutableStateOf(ClientMemory.startupDone) }
-    // Last search sent; repeated when the search results kept aside no longer exist (e.g. the app process restarted).
-    var lastQuery by rememberSaveable { mutableStateOf(ClientMemory.lastQuery) }
-    // True once the search results were put aside (viewstash) in this session.
-    var searchKept by remember { mutableStateOf(ClientMemory.searchKept) }
-    // Name of the saved playlist shown inside the Playlists tab, if one is open.
-    var openedPlaylist by rememberSaveable { mutableStateOf(ClientMemory.openedPlaylist) }
-    // The old list stays hidden until the session has taken this many snapshots (the new list is then in):
-    // comparing the lists is not enough, as the new one may be identical to the old one.
-    var waitSeq by remember { mutableStateOf<Int?>(null) }
-    var touchedHandled by remember { mutableStateOf(false) }
-    var focused by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf<Int?>(null) }
-    var clearingHistory by remember { mutableStateOf(false) }
-    var order by remember { mutableStateOf<ConfigOption?>(null) }
-    val queueModeFlow = remember(ctx.applicationContext) { FeaturePrefs.queueMode(ctx.applicationContext) }
-    val savedQueueMode by queueModeFlow.collectAsState(initial = null)
-    var selectedQueueMode by remember { mutableStateOf<QueueMode?>(null) }
-    val queueMode = selectedQueueMode ?: savedQueueMode
-    val searchFlow = remember(ctx.applicationContext) { TerminalPreferences.searchHistory(ctx.applicationContext) }
-    val searches by searchFlow.collectAsState(initial = emptyList())
-    val suggestions = remember(searches, query) {
-        val typed = query.trim()
-        if (typed.isEmpty()) searches
-        else searches.filter { it.contains(typed, ignoreCase = true) && !it.equals(typed, ignoreCase = true) }
+    val settings by NativeSettingsStore.options.collectAsState()
+    val subs by SubscriptionStore.items.collectAsState()
+    val subsError by SubscriptionStore.error.collectAsState()
+    val columns = resultColumns(settings)
+    val order = settings?.firstOrNull { it.key == "ORDER" }?.value
+    val atRoot = NativeResults.atRoot
+    val searchItems = remember(NativeResults.items, atRoot, order) {
+        if (atRoot) sortResults(NativeResults.items, order) else NativeResults.items
     }
-    val showHistory = section == Section.SEARCH && focused && suggestions.isNotEmpty()
-    val waiting = waitSeq?.let { state.seq < it } ?: false
-    val hideResults = (section == Section.SEARCH && resultsFrom != Section.SEARCH) || waiting
-    val shownItems = if (hideResults) emptyList() else state.items
-    val shownMessage = if (hideResults) "" else state.message
-    val shownPages = if (hideResults) 0 else state.pages
-    // Playback runs in its own thread in every view, so nothing has to be switched here.
-    DisposableEffect(Unit) {
-        onDispose {
-            ClientMemory.save(
-                ctx.activityFinishing(), section, query, openedPlaylist,
-                resultsFrom, lastQuery, searchKept, startupDone
-            )
+    val modeFlow = remember(ctx.applicationContext) { FeaturePrefs.queueMode(ctx.applicationContext) }
+    val savedMode by modeFlow.collectAsState(initial = QueueMode.PAGE)
+    var pickedMode by remember { mutableStateOf<QueueMode?>(null) }
+    val mode = pickedMode ?: savedMode
+    val searchesFlow = remember(ctx.applicationContext) { TerminalPreferences.searchHistory(ctx.applicationContext) }
+    val searches by searchesFlow.collectAsState(initial = emptyList())
+    var tab by rememberSaveable { mutableStateOf(UiPrefs.defaultTab(ctx)) }
+    var query by rememberSaveable { mutableStateOf(NativeResults.query) }
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    var focused by remember { mutableStateOf(false) }
+    var tapped by remember { mutableStateOf<String?>(null) }
+    var save by remember { mutableStateOf(false) }
+    var add by remember { mutableStateOf<NpItem?>(null) }
+    var newName by remember { mutableStateOf(false) }
+    var rename by remember { mutableStateOf<LibraryPlaylist?>(null) }
+    var delete by remember { mutableStateOf<LibraryPlaylist?>(null) }
+    var clear by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
+    var uiError by remember { mutableStateOf<String?>(null) }
+    val searchTab = tab == UiPrefs.TAB_SEARCH
+    val localTab = tab == UiPrefs.TAB_PLAYLISTS
+    val historyTab = tab == UiPrefs.TAB_HISTORY
+    val listState = rememberLazyListState()
+    val localState = rememberLazyListState()
+    val items = when {
+        searchTab -> searchItems
+        localTab -> playlists.firstOrNull { it.name == opened }?.tracks.orEmpty().map { it.asItem() }
+        historyTab -> history.map { it.asItem() }
+        else -> emptyList()
+    }
+    val inPlaylist = localTab || (searchTab && !atRoot)
+    val nativeMode = if (inPlaylist) NativeMode.REST else when (mode) {
+        QueueMode.NONE -> NativeMode.ONE
+        QueueMode.RELATED -> NativeMode.RELATED
+        else -> NativeMode.REST
+    }
+    fun play(item: NpItem, video: Boolean? = null) {
+        if (item.isPlaylist) NativeResults.open(item) else {
+            tapped = item.id
+            NativePlayback.play(items, item, nativeMode, video,
+                if (searchTab) NativeResults.playlist else null,
+                if (searchTab) NativeResults.next else null)
+        }
+    }
+    fun edit(action: () -> Unit) {
+        if (!LibraryStore.ready.value) return
+        try { action() } catch (error: Exception) { uiError = error.message }
+    }
+    fun search(text: String) {
+        val value = text.trim().trimStart('.', '/').trim()
+        if (value.isNotEmpty()) {
+            query = value
+            focused = false
+            focus.clearFocus()
+            TerminalPreferences.addSearch(ctx, value)
+            NativeResults.search(value)
+        }
+    }
+    fun isSubscribed(url: String): Boolean {
+        val key = SubscriptionStore.keyOf(url)
+        return key.isNotEmpty() && subs?.any { it.key == key } == true
+    }
+    fun toggleSubscription(url: String, name: String) {
+        if (url.isBlank()) return
+        scope.launch {
+            if (isSubscribed(url)) SubscriptionStore.remove(SubscriptionStore.keyOf(url))
+            else SubscriptionStore.add(url, name)
         }
     }
     LaunchedEffect(Unit) {
-        TerminalHub.ensureStarted(ctx.applicationContext, CLIENT_COLS, CLIENT_ROWS)
+        TerminalHub.ensureStarted(ctx.applicationContext, 100, 24)
+        LibraryMigration.start(ctx.applicationContext)
     }
-    // If the new list never arrives, show whatever there is rather than hiding it for good.
-    LaunchedEffect(waitSeq) {
-        if (waitSeq != null) {
-            delay(STALE_TIMEOUT_MS)
-            waitSeq = null
-        }
+    LaunchedEffect(Unit) {
+        SubscriptionStore.load(ctx.applicationContext)
     }
-
-    fun refreshOrder() {
-        scope.launch { order = withContext(Dispatchers.Default) { runCatching { loadOrder() }.getOrNull() } }
+    LaunchedEffect(Unit) {
+        try { ensureNativeSettings(ctx.applicationContext) }
+        catch (cancelled: CancellationException) {
+            if (cancelled !is kotlinx.coroutines.TimeoutCancellationException) throw cancelled
+        } catch (_: Exception) { }
     }
-
-    // Read the order setting once the session is ready and whenever the tab changes (Settings may have changed it).
-    LaunchedEffect(state.ready, section) {
-        if (state.ready) order = withContext(Dispatchers.Default) { runCatching { loadOrder() }.getOrNull() }
-    }
-
-    /**
-     * Sends a command that replaces yewtube's result list. The search results are put aside first so
-     * coming back to Search restores them without a new search; the old list stays hidden until the
-     * new one arrives (one snapshot per command sent).
-     */
-    fun replaceResults(source: Section, command: String) {
-        val keepSearch = resultsFrom == Section.SEARCH && source != Section.SEARCH
-        if (resultsFrom != source) waitSeq = state.seq + if (keepSearch) 2 else 1
-        resultsFrom = source
-        if (keepSearch) {
-            searchKept = true
-            TerminalHub.runCommands("viewstash", command)
-        } else {
-            TerminalHub.runCommand(command)
-        }
-    }
-
-    /** Removes one video from the play history and shows the history again so the list is up to date. */
-    fun removeFromHistory(id: String) {
-        scope.launch {
-            withContext(Dispatchers.Default) {
-                runCatching { Python.getInstance().getModule("yt_client").callAttr("history_remove", id) }
+    LaunchedEffect(searchTab, NativeResults.items.size, NativeResults.next, NativeResults.busy, NativeResults.error) {
+        if (searchTab) snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { last ->
+                if (NativeResults.items.isNotEmpty() && last >= NativeResults.items.size - 4) NativeResults.more()
             }
-            TerminalHub.runCommand("history")
-        }
     }
-
-    // A startup tab set to History needs its list loaded; back from the terminal on History the list yewtube
-    // holds may be a terminal search, so the history is loaded again (that list is kept aside as the Search
-    // results). Playlists and Search need nothing.
-    LaunchedEffect(state.ready) {
-        if (state.ready && !touchedHandled) {
-            touchedHandled = true
-            startupDone = true
-            if (section == Section.HISTORY && resultsFrom != Section.HISTORY) {
-                replaceResults(Section.HISTORY, "history")
-            }
-        }
-    }
-
-    fun search() {
-        val text = query.trim().trimStart('.', '/').trim()
-        if (text.isNotEmpty()) {
-            focus.clearFocus()
-            lastQuery = text
-            TerminalPreferences.addSearch(ctx, text)
-            replaceResults(Section.SEARCH, "/$text")
-            refreshOrder()
-        }
-    }
-
-    /** The order is applied when results are fetched, so a new choice repeats the current search. */
-    fun pickOrder(value: String) {
-        scope.launch {
-            val saved = withContext(Dispatchers.Default) { runCatching { saveOrder(value) }.getOrDefault(false) }
-            refreshOrder()
-            if (saved && lastQuery.isNotEmpty() && resultsFrom == Section.SEARCH) {
-                replaceResults(Section.SEARCH, "/$lastQuery")
-            }
-        }
-    }
-
-    fun select(target: Section) {
-        focus.clearFocus()
-        focused = false
-        // Changing tab (or tapping the Playlists tab again) leaves the open playlist.
-        openedPlaylist = null
-        if (target == Section.HISTORY && section != Section.HISTORY) {
-            replaceResults(Section.HISTORY, "history")
-        } else if (target == Section.SEARCH && resultsFrom != Section.SEARCH) {
-            if (searchKept || pythonKeepsSearch()) {
-                // Bring the search results back from memory: no new search.
-                waitSeq = state.seq + 1
-                resultsFrom = Section.SEARCH
-                TerminalHub.runCommand("viewrestore")
-            } else if (lastQuery.isNotEmpty()) {
-                // The kept results are gone (the process restarted): search again.
-                replaceResults(Section.SEARCH, "/$lastQuery")
-            }
-        }
-        section = target
-    }
-
-    val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
     Column(modifier) {
-        TabBar(
-            current = section,
-            activeDownloads = activeDownloads,
-            onSelect = { target -> select(target) }
-        )
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
-        if (section == Section.PLAYLISTS && openedPlaylist == null) {
-            PlaylistsScreen(
-                onOpen = { playlist ->
-                    openedPlaylist = playlist.name
-                    replaceResults(Section.PLAYLISTS, "open ${playlist.n}")
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            )
-        } else if (section == Section.DOWNLOADS) {
+        Row(Modifier.fillMaxWidth()) {
+            listOf(UiPrefs.TAB_SEARCH to R.string.client_tab_search,
+                UiPrefs.TAB_PLAYLISTS to R.string.client_tab_playlists,
+                UiPrefs.TAB_HISTORY to R.string.client_tab_history,
+                "subscriptions" to R.string.ns_tab_subscriptions,
+                "downloads" to R.string.dl_tab).forEach { (value, label) ->
+                TextButton(onClick = { tab = value; opened = null; focused = false; focus.clearFocus() },
+                    modifier = Modifier.weight(1f)) {
+                    val active = downloads.items.count { it.active }
+                    Text(if (value == "downloads" && active > 0) stringResource(R.string.dl_tab_active, active)
+                        else stringResource(label), color = if (tab == value) ACCENT else MUTED,
+                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (!ready) {
+            if (migration.running) LinearProgressIndicator(Modifier.fillMaxWidth(), color = ACCENT)
+            Text(migration.error ?: "Preparando listas e historial…", color = MUTED, modifier = Modifier.padding(8.dp))
+            if (!migration.running) TextButton(onClick = { LibraryMigration.start(ctx.applicationContext) }) {
+                Text("Reintentar")
+            }
+        }
+        (uiError ?: (if (ready) storeError else null) ?: subsError.takeIf { tab != "subscriptions" })?.let {
+            Text(it, color = Color(0xFFE06C75))
+        }
+        if (tab == "downloads") {
             DownloadsScreen(Modifier.weight(1f).fillMaxWidth())
+        } else if (tab == "subscriptions") {
+            SubscriptionsScreen(onOpen = { sub ->
+                tab = UiPrefs.TAB_SEARCH
+                opened = null
+                NativeResults.openChannel(sub.url, sub.name)
+            }, modifier = Modifier.weight(1f).fillMaxWidth())
         } else {
-            if (section == Section.SEARCH) {
-                SearchBox(
-                    query = query,
-                    onQuery = { text -> query = text },
-                    onFocus = { hasFocus -> focused = hasFocus },
-                    onSearch = { search() }
-                )
-                val currentOrder = order
-                if (currentOrder != null) {
-                    OrderRow(currentOrder) { value ->
-                        if (value != currentOrder.value) pickOrder(value)
+            if (searchTab && atRoot) {
+                Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BasicTextField(query, { query = it },
+                        modifier = Modifier.weight(1f)
+                            .border(1.dp, if (focused) ACCENT else MUTED, RoundedCornerShape(6.dp))
+                            .onFocusChanged { focused = it.hasFocus }.padding(10.dp),
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = FG, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { search(query) }))
+                    IconButton(onClick = { showFilters = true }) {
+                        Icon(Icons.Filled.FilterList, stringResource(R.string.ns_filter_button),
+                            tint = if (NativeResults.filter == "all") FG else ACCENT)
+                    }
+                    IconButton(onClick = { search(query) }) { Icon(Icons.Filled.Search, stringResource(R.string.client_search), tint = FG) }
+                    TextButton(onClick = { query = "" }) { Text("×") }
+                }
+            }
+            val heading = if (searchTab) NativeResults.title else opened.orEmpty()
+            if (heading.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { if (searchTab) NativeResults.back() else opened = null }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.pledit_back), tint = FG)
+                }
+                Text(heading, color = ACCENT, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (searchTab) NativeResults.channel?.let { channel ->
+                    TextButton(onClick = { toggleSubscription(channel.url, channel.name) }, enabled = subs != null) {
+                        Text(stringResource(if (isSubscribed(channel.url)) R.string.ns_unsubscribe else R.string.ns_subscribe))
                     }
                 }
             }
-            if (section == Section.PLAYLISTS) {
-                OpenedPlaylistBar(openedPlaylist.orEmpty()) { openedPlaylist = null }
-            }
-            if (queueMode != null) {
-                QueueModeRow(
-                    mode = queueMode,
-                    showSave = section == Section.SEARCH && state.mode == "normal" && shownItems.isNotEmpty(),
-                    onPick = { value ->
-                        selectedQueueMode = value
-                        FeaturePrefs.saveQueueMode(ctx, value)
-                    },
-                    onSave = { saving = true }
-                )
-            }
-            if (section == Section.HISTORY) {
-                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.client_tab_history), style = small.copy(color = ACCENT), modifier = Modifier.weight(1f))
-                    TextButton(
-                        onClick = { clearingHistory = true },
-                        colors = ButtonDefaults.textButtonColors(contentColor = ACCENT)
-                    ) { Text(stringResource(R.string.history_clear), fontSize = 12.sp) }
+            if (searchTab) NativeResults.channel?.takeIf { it.tabs.size > 1 }?.let { channel ->
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    channel.tabs.forEachIndexed { index, channelTab ->
+                        TextButton(onClick = { NativeResults.selectTab(index) }) {
+                            Text(channelTabLabel(channelTab.filter), fontSize = 12.sp,
+                                color = if (index == NativeResults.tab) ACCENT else MUTED)
+                        }
+                    }
                 }
             }
-            if (state.busy || !state.ready || waiting || loadingPlay) {
-                LinearProgressIndicator(Modifier.fillMaxWidth(), color = ACCENT, trackColor = Color(0xFF2A2A2A))
+            if (!inPlaylist) QueueModeRow(mode, searchTab && ready && items.any { !it.isPlaylist },
+                onPick = { pickedMode = it; FeaturePrefs.saveQueueMode(ctx, it) }, onSave = { save = true })
+            if (historyTab) TextButton(onClick = { clear = true }, enabled = ready) { Text(stringResource(R.string.history_clear)) }
+            if (loading || (searchTab && NativeResults.busy)) LinearProgressIndicator(Modifier.fillMaxWidth(), color = ACCENT)
+            if (loading) Text(stringResource(R.string.client_loading_track), color = ACCENT)
+            if (searchTab) NativeResults.error?.let {
+                Text(it, color = Color(0xFFE06C75))
+                TextButton(onClick = { NativeResults.retry() }) { Text("Reintentar") }
             }
-            if (loadingPlay) {
-                Text(
-                    stringResource(R.string.client_loading_track),
-                    style = small.copy(color = ACCENT),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
-            } else if (shownMessage.isNotEmpty()) {
-                Text(shownMessage, style = small.copy(color = ACCENT), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-            }
-            if (showHistory) {
-                SearchHistoryPanel(
-                    entries = suggestions,
-                    onPick = { entry ->
-                        query = entry
-                        search()
-                    },
-                    onRemove = { TerminalPreferences.removeSearch(ctx, it) },
-                    onClear = { TerminalPreferences.clearSearches(ctx) },
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
-            } else if (state.ready && shownItems.isEmpty() && !waiting) {
-                Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        stringResource(
-                            when (section) {
-                                Section.HISTORY -> R.string.history_empty
-                                Section.PLAYLISTS -> R.string.pledit_empty
-                                else -> R.string.client_empty
-                            }
-                        ),
-                        style = small.copy(textAlign = TextAlign.Center)
-                    )
+            val suggestions = searches.filter { query.isBlank() || it.contains(query, true) }
+            if (searchTab && atRoot && focused && suggestions.isNotEmpty()) {
+                TextButton(onClick = { TerminalPreferences.clearSearches(ctx) }) { Text(stringResource(R.string.client_history_clear)) }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(suggestions, key = { it }) { value ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(value, color = FG, modifier = Modifier.weight(1f).clickable { search(value) }.padding(12.dp))
+                            TextButton(onClick = { TerminalPreferences.removeSearch(ctx, value) }) { Text("×") }
+                        }
+                    }
                 }
-            } else {
-                val listName = if (section == Section.PLAYLISTS) openedPlaylist else null
-                val inHistory = section == Section.HISTORY
+            } else if (localTab && opened == null) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(shownItems, key = { "${it.n}-${it.id}" }) { item ->
-                        // An entry of an opened playlist or of the history can be removed from it.
-                        val remove: (() -> Unit)? = when {
-                            listName != null -> {
-                                { TerminalHub.runCommand("plrm $listName ${item.n}") }
+                    items(playlists, key = { it.name }) { playlist ->
+                        var menu by remember { mutableStateOf(false) }
+                        Row(Modifier.fillMaxWidth().clickable(enabled = ready) { opened = playlist.name }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(playlist.name, color = FG)
+                                Text(stringResource(R.string.playlist_count, playlist.tracks.size), color = MUTED, fontSize = 12.sp)
                             }
-                            inHistory -> {
-                                { removeFromHistory(item.id) }
+                            Box {
+                                IconButton(onClick = { menu = true }, enabled = ready) { Icon(Icons.Filled.MoreVert, null, tint = FG) }
+                                DropdownMenu(menu, { menu = false }) {
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.playlist_play)) }, onClick = {
+                                        menu = false
+                                        val tracks = playlist.tracks.map { it.asItem() }
+                                        tracks.firstOrNull()?.let { NativePlayback.play(tracks, it, NativeMode.REST) }
+                                    })
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.playlist_open)) }, onClick = { menu = false; opened = playlist.name })
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.playlist_rename)) }, onClick = { menu = false; rename = playlist })
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.playlist_delete)) }, onClick = { menu = false; delete = playlist })
+                                }
                             }
-                            else -> null
                         }
-                        ResultRow(
-                            item,
-                            playlist = state.mode == "ytpl",
-                            queueRest = queueMode == null || queueMode == QueueMode.PAGE,
-                            related = queueMode == QueueMode.RELATED,
-                            marked = loadingPlay && pendingResult == item.n,
-                            onAdd = { adding = it },
-                            onDownload = { kind -> DownloadHub.loadFormats(item.id, item.title, kind) },
-                            onRemove = remove,
-                            removeLabel = if (inHistory) R.string.history_remove_item else R.string.pledit_remove
-                        )
                     }
+                    if (ready && playlists.isEmpty()) item { Text(stringResource(R.string.playlists_empty), color = MUTED) }
                 }
-            }
-            if (!showHistory && shownPages > 1) {
-                PageBar(state.page, shownPages)
-            }
-        }
-    }
-    ClientDialogs(
-        saving = saving,
-        onSavingChange = { saving = it },
-        adding = adding,
-        onAddingChange = { adding = it },
-        clearingHistory = clearingHistory,
-        onClearingHistoryChange = { clearingHistory = it },
-        inOpenedPlaylist = section == Section.PLAYLISTS,
-        openedPlaylist = openedPlaylist
-    )
-    formats?.let { picker ->
-        FormatsDialog(
-            state = picker,
-            onPick = { option -> DownloadHub.start(picker, option) },
-            onDismiss = { DownloadHub.dismissFormats() }
-        )
-    }
-}
-
-@Composable
-private fun TabBar(current: Section, activeDownloads: Int, onSelect: (Section) -> Unit) {
-    val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        Section.values().forEach { tab ->
-            val label = if (tab == Section.DOWNLOADS && activeDownloads > 0) {
-                stringResource(R.string.dl_tab_active, activeDownloads)
             } else {
-                stringResource(tab.label)
-            }
-            Text(
-                label,
-                style = small.copy(
-                    color = if (current == tab) ACCENT else MUTED,
-                    textAlign = TextAlign.Center
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).clickable { onSelect(tab) }.padding(vertical = 10.dp)
-            )
-        }
-    }
-}
-
-/** The search text box with its clear (x) button and the search button. */
-@Composable
-private fun SearchBox(
-    query: String,
-    onQuery: (String) -> Unit,
-    onFocus: (Boolean) -> Unit,
-    onSearch: () -> Unit
-) {
-    val searchStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = Color.White)
-    val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        BasicTextField(
-            value = query,
-            onValueChange = onQuery,
-            modifier = Modifier.weight(1f).padding(vertical = 4.dp)
-                .onFocusChanged { onFocus(it.hasFocus) }
-                .border(1.dp, ACCENT, RoundedCornerShape(6.dp))
-                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            singleLine = true,
-            textStyle = searchStyle,
-            cursorBrush = SolidColor(ACCENT),
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Search
-            ),
-            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-            decorationBox = { inner ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                        if (query.isEmpty()) Text(stringResource(R.string.client_search_hint), style = small)
-                        inner()
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (searchTab) listState else localState) {
+                    itemsIndexed(items, key = { index, item -> "$index-${item.id}" }) { _, item ->
+                        val channelOfItem = if (item.isChannel) item.url else item.channelUrl
+                        NativeResultRow(item, loading && tapped == item.id, ready, columns,
+                            subscribed = isSubscribed(channelOfItem),
+                            onSubscribe = if (channelOfItem.isNotBlank()) ({ toggleSubscription(channelOfItem, item.title.takeIf { item.isChannel } ?: item.author) }) else null,
+                            onChannel = if (!item.isPlaylist && item.channelUrl.isNotBlank() && NativeResults.channel == null)
+                                ({ NativeResults.openChannel(item.channelUrl, item.author) }) else null,
+                            onPlay = { play(item, it) }, onAdd = { add = item },
+                            onDownload = { DownloadHub.loadFormats(item.id, item.title, it) },
+                            onRemove = if (historyTab) ({ edit { LibraryStore.removeFromHistory(item.id) } })
+                                else if (localTab && opened != null) ({ edit { LibraryStore.removeFromPlaylist(opened.orEmpty(), item.id) } }) else null,
+                            removeLabel = if (historyTab) R.string.history_remove_item else R.string.pledit_remove)
                     }
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQuery("") }, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.client_search_clear),
-                                tint = MUTED,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    if (items.isEmpty() && (searchTab && !NativeResults.busy || !searchTab && ready)) item {
+                        Text(stringResource(if (historyTab) R.string.history_empty else if (localTab) R.string.pledit_empty else R.string.client_empty), color = MUTED)
                     }
                 }
             }
-        )
-        IconButton(onClick = onSearch) {
-            Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.client_search), tint = FG)
         }
     }
+    if (showFilters) SearchFilterDialog(NativeResults.filter,
+        onPick = { value ->
+            showFilters = false
+            val changed = value != NativeResults.filter
+            NativeResults.filter = value
+            if (changed && NativeResults.atRoot && NativeResults.query.isNotBlank()) NativeResults.search(NativeResults.query)
+        },
+        onDismiss = { showFilters = false })
+    if (save && ready) NameDialog(stringResource(R.string.playlist_save_title), stringResource(R.string.playlist_save_confirm),
+        onConfirm = { name -> edit { LibraryStore.addToPlaylist(name, items.filter { !it.isPlaylist }.map { it.asTrack() }) }; save = false },
+        onDismiss = { save = false })
+    if (add != null && ready) {
+        val target = add!!
+        if (newName) NameDialog(stringResource(R.string.playlist_new), stringResource(R.string.playlist_add_confirm),
+            onConfirm = { name -> edit { LibraryStore.addToPlaylist(name, listOf(target.asTrack())) }; add = null; newName = false },
+            onDismiss = { newName = false })
+        else AlertDialog(onDismissRequest = { add = null }, title = { Text(stringResource(R.string.client_add)) },
+            text = { LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                items(playlists, key = { it.name }) { playlist ->
+                    TextButton(onClick = { edit { LibraryStore.addToPlaylist(playlist.name, listOf(target.asTrack())) }; add = null }) { Text(playlist.name) }
+                }
+            } }, confirmButton = { TextButton(onClick = { newName = true }) { Text(stringResource(R.string.playlist_new)) } },
+            dismissButton = { TextButton(onClick = { add = null }) { Text(stringResource(R.string.dialog_cancel)) } })
+    }
+    rename?.let { target -> if (ready) NameDialog(stringResource(R.string.playlist_rename_title), stringResource(R.string.playlist_rename),
+        initial = target.name, onConfirm = { name -> edit {
+            if (name != target.name && !LibraryStore.renamePlaylist(target.name, name)) uiError = "El nombre ya existe"
+        }; rename = null }, onDismiss = { rename = null }) }
+    delete?.let { target -> if (ready) ConfirmDialog(stringResource(R.string.playlist_delete_confirm, target.name), stringResource(R.string.playlist_delete),
+        onConfirm = { edit { LibraryStore.deletePlaylist(target.name) }; delete = null }, onDismiss = { delete = null }) }
+    if (clear && ready) ConfirmDialog(stringResource(R.string.history_clear_confirm), stringResource(R.string.history_clear),
+        onConfirm = { edit { LibraryStore.clearHistory() }; clear = false }, onDismiss = { clear = false })
+    formats?.let { picker -> FormatsDialog(picker, onPick = { DownloadHub.start(picker, it) }, onDismiss = { DownloadHub.dismissFormats() }) }
 }
 
-/** The "order by" picker under the search box. */
 @Composable
-private fun OrderRow(current: ConfigOption, onPick: (String) -> Unit) {
-    val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
+private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean, columns: Set<String>?,
+    subscribed: Boolean, onSubscribe: (() -> Unit)?, onChannel: (() -> Unit)?,
+    onPlay: (Boolean?) -> Unit, onAdd: () -> Unit, onDownload: (String) -> Unit,
+    onRemove: (() -> Unit)?, removeLabel: Int) {
+    val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(stringResource(R.string.orderui_label), style = small)
-        Box {
-            Text(
-                orderName(current.value) + " \u25BE",
-                style = small.copy(color = ACCENT),
-                modifier = Modifier.clickable { menu = true }.padding(horizontal = 8.dp, vertical = 8.dp)
-            )
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                current.options.forEach { value ->
-                    DropdownMenuItem(
-                        text = { Text(orderName(value)) },
-                        onClick = {
-                            menu = false
-                            onPick(value)
-                        }
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Back arrow and name of the playlist opened inside the Playlists tab. */
-@Composable
-private fun OpenedPlaylistBar(name: String, onBack: () -> Unit) {
-    val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = stringResource(R.string.pledit_back),
-                tint = FG
-            )
-        }
-        Text(
-            name,
-            style = small.copy(color = ACCENT),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-/** Previous and next page buttons with the page counter. */
-@Composable
-private fun PageBar(page: Int, pages: Int) {
-    val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val hasPrevious = page > 0
-        val hasNext = page + 1 < pages
-        IconButton(onClick = { TerminalHub.runCommand("p") }, enabled = hasPrevious) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = stringResource(R.string.client_prev),
-                tint = if (hasPrevious) FG else MUTED
-            )
-        }
-        Text(
-            stringResource(R.string.client_page, page + 1, pages),
-            style = small.copy(textAlign = TextAlign.Center),
-            modifier = Modifier.weight(1f)
-        )
-        IconButton(onClick = { TerminalHub.runCommand("n") }, enabled = hasNext) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = stringResource(R.string.client_next),
-                tint = if (hasNext) FG else MUTED
-            )
-        }
-    }
-}
-
-/** The save-playlist, add-to-playlist and clear-history dialogs of the client. */
-@Composable
-private fun ClientDialogs(
-    saving: Boolean,
-    onSavingChange: (Boolean) -> Unit,
-    adding: Int?,
-    onAddingChange: (Int?) -> Unit,
-    clearingHistory: Boolean,
-    onClearingHistoryChange: (Boolean) -> Unit,
-    inOpenedPlaylist: Boolean,
-    openedPlaylist: String?
-) {
-    if (saving) {
-        NameDialog(
-            title = stringResource(R.string.playlist_save_title),
-            confirmLabel = stringResource(R.string.playlist_save_confirm),
-            onConfirm = { name ->
-                TerminalHub.runCommand("save $name")
-                onSavingChange(false)
-            },
-            onDismiss = { onSavingChange(false) }
-        )
-    }
-    if (adding != null) {
-        val number: Int = adding
-        AddToPlaylistDialog(
-            onPick = { name ->
-                if (inOpenedPlaylist && name == openedPlaylist) {
-                    // Adding to the playlist being shown: reload it so the new entry appears.
-                    TerminalHub.runCommands("pladd $name $number", "plreload $name")
-                } else {
-                    TerminalHub.runCommand("pladd $name $number")
-                }
-                onAddingChange(null)
-            },
-            onDismiss = { onAddingChange(null) }
-        )
-    }
-    if (clearingHistory) {
-        ConfirmDialog(
-            title = stringResource(R.string.history_clear_confirm),
-            confirmLabel = stringResource(R.string.history_clear),
-            onConfirm = {
-                // "history clear" leaves the list on screen; showing the history again refreshes it at once.
-                TerminalHub.runCommands("history clear", "history")
-                onClearingHistoryChange(false)
-            },
-            onDismiss = { onClearingHistoryChange(false) }
-        )
-    }
-}
-
-/** Recent searches shown in place of the results while the search box has focus. */
-@Composable
-private fun SearchHistoryPanel(
-    entries: List<String>,
-    onPick: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.client_history_title),
-                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = ACCENT),
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = onClear, colors = ButtonDefaults.textButtonColors(contentColor = ACCENT)) {
-                Text(stringResource(R.string.client_history_clear), fontSize = 12.sp)
-            }
-        }
-        LazyColumn(Modifier.fillMaxWidth()) {
-            items(entries, key = { it }) { entry ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { onPick(entry) }.padding(start = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Search, contentDescription = null, tint = MUTED, modifier = Modifier.size(16.dp))
-                    Text(
-                        entry, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = FG),
-                        modifier = Modifier.weight(1f).padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
-                    )
-                    IconButton(onClick = { onRemove(entry) }) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.client_history_remove),
-                            tint = MUTED
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * One result of the list. [marked] is true for the result tapped while its video loads: the row gets the same
- * green as the playing entry of the queue, and its title turns green. [related] makes a tap play only that video
- * and queue the videos YouTube suggests after it. [onRemove], when given, adds a menu entry named
- * [removeLabel] (remove from the opened playlist, or from the history).
- */
-@Composable
-private fun ResultRow(
-    item: ClientItem,
-    playlist: Boolean,
-    queueRest: Boolean,
-    related: Boolean = false,
-    marked: Boolean = false,
-    onAdd: (Int) -> Unit,
-    onDownload: (String) -> Unit,
-    onRemove: (() -> Unit)? = null,
-    removeLabel: Int = R.string.pledit_remove
-) {
-    var menu by remember { mutableStateOf(false) }
-    val titleStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = if (marked) ACCENT else FG)
-    val subtitleStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MUTED)
-    val subtitle = if (playlist) {
-        listOf(item.author, if (item.count.isNotEmpty()) stringResource(R.string.client_playlist_count, item.count) else "")
-    } else {
-        listOf(item.author, item.views, item.date)
-    }.filter { it.isNotEmpty() }.joinToString(" \u00b7 ")
-    val play: (String) -> Unit = { line ->
-        if (related) {
-            TerminalHub.runPlayWithRelated(line, item.id)
-        } else {
-            TerminalHub.runPlay(line)
-        }
-    }
-    Row(
-        Modifier.fillMaxWidth()
-            .background(if (marked) Color(0xFF1B241B) else Color.Transparent)
-            .clickable {
-                // Playlists open; videos play (and queue the rest of the page or YouTube's suggestions, depending
-                // on the queue mode). Tapping the same video again while it loads is ignored; tapping another one
-                // replaces the pending request.
-                if (playlist) {
-                    TerminalHub.runCommand(item.n.toString())
-                } else {
-                    play(selection(item.n, queueRest))
-                }
-            }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!playlist) {
+    Row(Modifier.fillMaxWidth().background(if (marked) Color(0xFF1B241B) else Color.Transparent)
+        .clickable { onPlay(null) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!item.isPlaylist) {
             Box(Modifier.width(120.dp).aspectRatio(16f / 9f)) {
                 Thumbnail(item.id, Modifier.fillMaxSize())
-                if (item.lengthSec > 0) {
-                    Text(
-                        formatLength(item.lengthSec),
-                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color.White),
-                        modifier = Modifier.align(Alignment.BottomEnd)
-                            .background(Color(0xCC000000))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
+                if (item.lengthSec > 0) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
+                    modifier = Modifier.align(Alignment.BottomEnd).background(Color(0xCC000000)).padding(3.dp))
             }
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(item.title, style = titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotEmpty()) {
-                Text(subtitle, style = subtitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.title, color = if (marked) ACCENT else FG, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val detail = if (item.isChannel) {
+                listOfNotNull(
+                    if (item.subscribers >= 0) stringResource(R.string.ns_subscribers,
+                        java.text.NumberFormat.getIntegerInstance().format(item.subscribers)) else null,
+                    if (item.count >= 0) stringResource(R.string.client_playlist_count, item.count.toString()) else null
+                ).joinToString(" · ")
+            } else {
+                listOfNotNull(
+                    item.author.takeIf { columns == null || "user" in columns },
+                    if (item.isPlaylist && item.count >= 0) item.count.toString() else null,
+                    if (!item.isPlaylist && item.views >= 0 && (columns == null || "views" in columns)) item.views.toString() else null,
+                    item.date.takeIf { columns == null || "date" in columns },
+                    item.id.takeIf { !item.isPlaylist && columns != null && "ytid" in columns }
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+            }
+            if (detail.isNotEmpty()) Text(detail, color = MUTED, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (item.isChannel && onSubscribe != null) {
+            TextButton(onClick = onSubscribe) {
+                Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe), fontSize = 12.sp)
             }
         }
-        if (!playlist) {
-            Box {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.client_more_options), tint = FG)
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    PLAY_ACTIONS.forEach { (label, command) ->
-                        DropdownMenuItem(
-                            text = { Text(stringResource(label)) },
-                            onClick = {
-                                menu = false
-                                play(command(item.n, queueRest))
-                            }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.client_download_audio)) },
-                        onClick = {
-                            menu = false
-                            onDownload("audio")
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.client_download_video)) },
-                        onClick = {
-                            menu = false
-                            onDownload("video")
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.client_add)) },
-                        onClick = {
-                            menu = false
-                            onAdd(item.n)
-                        }
-                    )
-                    if (onRemove != null) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(removeLabel)) },
-                            onClick = {
-                                menu = false
-                                onRemove()
-                            }
-                        )
-                    }
-                    OTHER_ACTIONS.forEach { (label, command) ->
-                        DropdownMenuItem(
-                            text = { Text(stringResource(label)) },
-                            onClick = {
-                                menu = false
-                                TerminalHub.runCommand(command(item.n, queueRest))
-                            }
-                        )
-                    }
-                }
+        if (!item.isPlaylist) Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.client_more_options), tint = FG) }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.client_play_audio)) }, onClick = { menu = false; onPlay(false) })
+                DropdownMenuItem(text = { Text(stringResource(R.string.client_play_video)) }, onClick = { menu = false; onPlay(true) })
+                DropdownMenuItem(text = { Text(stringResource(R.string.client_download_audio)) }, onClick = { menu = false; onDownload("audio") })
+                DropdownMenuItem(text = { Text(stringResource(R.string.client_download_video)) }, onClick = { menu = false; onDownload("video") })
+                DropdownMenuItem(text = { Text(stringResource(R.string.client_add)) }, enabled = libraryReady, onClick = { menu = false; onAdd() })
+                if (onRemove != null) DropdownMenuItem(text = { Text(stringResource(removeLabel)) }, enabled = libraryReady, onClick = { menu = false; onRemove() })
+                if (onChannel != null) DropdownMenuItem(text = { Text(stringResource(R.string.client_more_from)) }, onClick = { menu = false; onChannel() })
+                if (onSubscribe != null) DropdownMenuItem(
+                    text = { Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe)) },
+                    onClick = { menu = false; onSubscribe() })
+                DropdownMenuItem(text = { Text(stringResource(R.string.client_share)) }, onClick = {
+                    menu = false
+                    runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, "https://www.youtube.com/watch?v=${item.id}"), null)) }
+                })
+                DropdownMenuItem(text = { Text(stringResource(R.string.client_open_with)) }, onClick = {
+                    menu = false
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=${item.id}"))) }
+                })
             }
         }
     }
 }
 
-/** YouTube thumbnail with an in-memory cache; also used by the player. */
 @Composable
 internal fun Thumbnail(id: String, modifier: Modifier) {
     val bitmap by produceState<ImageBitmap?>(thumbnails.get(id), id) {
-        if (value == null && id.isNotEmpty()) {
-            value = withContext(Dispatchers.IO) { fetchThumbnail(id) }?.also { thumbnails.put(id, it) }
-        }
+        if (value == null && id.isNotEmpty()) value = withContext(Dispatchers.IO) { fetchThumbnail(id) }?.also { thumbnails.put(id, it) }
     }
     Box(modifier.background(Color(0xFF1B1B1B))) {
-        bitmap?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
 }
 
 private fun fetchThumbnail(id: String): ImageBitmap? = try {
-    val connection = (URL("https://i.ytimg.com/vi/$id/mqdefault.jpg").openConnection() as HttpURLConnection).apply {
-        connectTimeout = 8000
-        readTimeout = 8000
-    }
-    try {
-        connection.inputStream.use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
-    } finally {
-        connection.disconnect()
-    }
-} catch (_: Exception) {
-    null
-}
+    val connection = URL("https://i.ytimg.com/vi/$id/mqdefault.jpg").openConnection() as HttpURLConnection
+    connection.connectTimeout = 8000
+    connection.readTimeout = 8000
+    try { connection.inputStream.use { BitmapFactory.decodeStream(it)?.asImageBitmap() } } finally { connection.disconnect() }
+} catch (_: Exception) { null }
 
-private fun formatLength(seconds: Int): String {
-    val hours = seconds / 3600
-    val minutes = seconds % 3600 / 60
-    val secs = seconds % 60
-    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, secs) else "%d:%02d".format(minutes, secs)
-}
+private fun formatLength(seconds: Int): String = if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds % 3600 / 60, seconds % 60)
+    else "%d:%02d".format(seconds / 60, seconds % 60)

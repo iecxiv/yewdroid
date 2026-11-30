@@ -1,7 +1,6 @@
 """Download tracks, mux on Android, and publish completed files to Downloads."""
 import os
 import shutil
-import sys
 import tempfile
 
 from android_dl_common import Cancelled, is_bot_error, say, youtube_opts
@@ -105,33 +104,3 @@ def download_video(ytid, folder, hook, format_id=None, tracker=None, clients=Non
         shutil.rmtree(work, ignore_errors=True)
         say("\nSaved: %s" % destination)
         return destination
-
-
-def _download_audio(original, ytid, folder):
-    from android_audio_download import download_audio
-    return download_audio(ytid, folder, _publish)
-
-
-def install(pafy):
-    """Use strict audio selection; return destinations and adapt commands."""
-    if getattr(pafy.download_video, "_android_video_mux", False):
-        return
-    original = pafy.download_video
-
-    def dispatch(ytid, folder, audio_only=False):
-        if audio_only:
-            return _download_audio(original, ytid, folder)
-
-        def hook(data):
-            if data.get("status") == "downloading":
-                total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-                if total:
-                    sys.stdout.write("\r  Downloading %.1f%%   " % (
-                        100.0 * data.get("downloaded_bytes", 0) / total))
-                    sys.stdout.flush()
-        return download_video(ytid, folder, hook)
-
-    dispatch._android_video_mux = True
-    pafy.download_video = dispatch
-    from android_commands import install as install_commands
-    install_commands(pafy)

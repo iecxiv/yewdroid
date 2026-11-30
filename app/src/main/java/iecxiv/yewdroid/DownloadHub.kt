@@ -1,6 +1,7 @@
 package iecxiv.yewdroid
 
 import android.content.Context
+import android.os.Environment
 import com.chaquo.python.Python
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,15 +25,19 @@ object DownloadHub {
     private fun module() = Python.getInstance().getModule("android_downloads")
 
     /**
-     * Loads the saved download list (called once at startup, after Python has started). When the
-     * setting to clear the list on closing is on, the finished downloads left from the last run
+     * Loads the saved download list (called once at startup, after Python has started) and tells the download
+     * engine where to work: the app's external Download folder, or its private Downloads folder without it.
+     * When the setting to clear the list on closing is on, the finished downloads left from the last run
      * (including interrupted ones) are removed right away.
      */
     fun restore() {
         val context = appContext ?: return
         scope.launch {
-            runCatching { module().callAttr("configure", File(context.filesDir, "downloads.json").absolutePath) }
-            if (ClientPrefs.clearDownloadsOnClose(context)) {
+            val folder = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(context.filesDir, "Downloads")
+            runCatching {
+                module().callAttr("configure", File(context.filesDir, "downloads.json").absolutePath, folder.absolutePath)
+            }
+            if (UiPrefs.clearDownloadsOnClose(context)) {
                 runCatching { module().callAttr("clear_finished") }
             }
         }
@@ -49,7 +54,8 @@ object DownloadHub {
         _formats.value = FormatsState(ytid, title, kind, loading = true)
         scope.launch {
             val result = runCatching {
-                parseFormats(module().callAttr("formats", ytid).toString(), ytid, title, kind)
+                appContext?.let { EncoderStore.load(it) }
+                parseFormats(module().callAttr("formats", ytid, EncoderStore.selectedName().orEmpty()).toString(), ytid, title, kind)
             }.getOrElse { FormatsState(ytid, title, kind, error = it.message.orEmpty()) }
             val current = _formats.value
             // Ignore the answer if the picker was dismissed or replaced meanwhile.
@@ -66,8 +72,15 @@ object DownloadHub {
         // Keeps the process alive and shows the progress notification while the queue works.
         appContext?.let { DownloadService.start(it) }
         scope.launch {
+            val audio = state.kind == "audio"
+            val context = appContext
+            val presetsReady = !audio || (context != null && EncoderStore.load(context))
+            // The preset and the keep-original switch as they are now are the ones this download uses.
+            val profile = if (audio && presetsReady) EncoderStore.selectedProfileJson().orEmpty() else ""
+            val keep = audio && presetsReady && EncoderStore.state.value?.keepOriginal == true
+            val problem = if (presetsReady) "" else (EncoderStore.error.value ?: "Encoding presets are not available")
             runCatching {
-                module().callAttr("enqueue", state.ytid, state.title, state.kind, option.id, option.label)
+                module().callAttr("enqueue", state.ytid, state.title, state.kind, option.id, option.label, profile, keep, problem)
             }
         }
     }

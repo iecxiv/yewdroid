@@ -70,6 +70,70 @@ def queue():
                       ensure_ascii=False)
 
 
+def show_video():
+    """True when the \"show video\" setting asks for video (the native queue reads it before each track)."""
+    from mps_youtube import config
+    return bool(config.SHOW_VIDEO.get)
+
+
+def export_library():
+    """JSON with the saved playlists ({name: [{id, title, length, author}]}) and the history (oldest first) of the
+    yewtube session, for the app's own library (a one-off copy, see LibraryStore)."""
+    from mps_youtube import g
+
+    def tracks(playlist):
+        items = []
+        for song in list(getattr(playlist, "songs", None) or []):
+            meta = g.meta.get(song.ytid, {})
+            items.append({"id": _text(song.ytid), "title": _text(song.title), "length": int(song.length or 0),
+                          "author": _known(meta.get("uploaderName"))})
+        return items
+
+    playlists = {str(name): tracks(playlist) for name, playlist in g.userpl.items()}
+    history = g.userhist.get("history")
+    return json.dumps({"playlists": playlists, "history": tracks(history) if history else []},
+                      ensure_ascii=False)
+
+
+def record_history(ytid, title, length):
+    """Adds a track played by the native queue to the yewtube history, the way the Python playback does it
+    (a track played again moves to the newest position). Does nothing when the history is off.
+    True when it was recorded."""
+    try:
+        from mps_youtube import config
+        from mps_youtube.playlist import Video
+        term = sys.modules.get("yt_term")
+        if term is None or not config.HISTORY.get:
+            return False
+        term._record_history(Video(str(ytid), str(title), int(length or 0)))
+        return True
+    except Exception:
+        return False
+
+
+def add_to_playlist(name, items_json):
+    """Adds videos ([{id, title, length}] as JSON) to a saved playlist, creating it when it does not exist.
+    Videos already in it are skipped. True when the playlists were saved."""
+    try:
+        from mps_youtube import g, playlists
+        from mps_youtube.playlist import Playlist, Video
+        entries = json.loads(items_json)
+        name = str(name)
+        if name not in g.userpl:
+            g.userpl[name] = Playlist(name)
+        songs = g.userpl[name].songs
+        known = {song.ytid for song in songs}
+        for entry in entries:
+            ytid = str(entry.get("id", ""))
+            if ytid and ytid not in known:
+                songs.append(Video(ytid, str(entry.get("title", "")), int(entry.get("length") or 0)))
+                known.add(ytid)
+        playlists.save()
+        return True
+    except Exception:
+        return False
+
+
 def jump(index):
     """Skip to track `index` of the current playback (the player advances by one after this)."""
     from mps_youtube import g

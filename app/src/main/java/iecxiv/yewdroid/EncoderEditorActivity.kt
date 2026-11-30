@@ -22,8 +22,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.chaquo.python.Python
-import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class EncoderEditorActivity : ComponentActivity() {
@@ -104,12 +102,12 @@ class EncoderEditorActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() { closeEditor() } })
         worker.execute {
             try {
-                val result = callPython("android_encoder_editor", "read_document")
+                val document = EncoderStore.readDocument(applicationContext)
                 runOnUiThread { if (!isDestroyed) {
-                    baseline = state?.getString("baseline") ?: result.getString("text")
-                    hash = state?.getString("hash") ?: result.getString("sha256")
+                    baseline = state?.getString("baseline") ?: document.text
+                    hash = state?.getString("hash") ?: document.sha256
                     editor.setText(state?.getString("draft") ?: baseline)
-                    status.text = result.getString("path")
+                    status.text = document.path
                     setBusy(false)
                     if (state != null) restorePosition(state)
                 } }
@@ -153,9 +151,6 @@ class EncoderEditorActivity : ComponentActivity() {
         }
     }
 
-    private fun callPython(module: String, method: String, vararg args: Any): JSONObject =
-        JSONObject(Python.getInstance().getModule(module).callAttr(method, *args).toString())
-
     private fun setBusy(value: Boolean) {
         busy = value
         save.isEnabled = !value
@@ -171,7 +166,7 @@ class EncoderEditorActivity : ComponentActivity() {
         status.text = t(R.string.enced_saving)
         worker.execute {
             try {
-                callPython("android_encoder_editor", "save_document", draft, hash)
+                EncoderStore.saveDocument(applicationContext, draft, hash)
                 runOnUiThread { if (!isDestroyed) { Toast.makeText(this, t(R.string.enced_saved), Toast.LENGTH_SHORT).show(); finish() } }
             } catch (error: Exception) {
                 runOnUiThread { if (!isDestroyed) { status.text = error.message ?: t(R.string.enced_save_failed); setBusy(false) } }
@@ -194,9 +189,9 @@ class EncoderEditorActivity : ComponentActivity() {
         status.text = t(R.string.enced_loading_defaults)
         worker.execute {
             try {
-                val result = callPython("android_encoder_defaults", "default_document")
+                val text = EncoderStore.defaultText()
                 runOnUiThread { if (!isDestroyed) {
-                    editor.setText(result.getString("text"))
+                    editor.setText(text)
                     status.text = t(R.string.enced_defaults_loaded)
                     setBusy(false)
                     position.putInt("start", 0); position.putInt("end", 0)

@@ -53,17 +53,12 @@ private val FG = Color(0xFFDCDFE4)
 private val ACCENT = Color(0xFF98C379)
 private val ERROR = Color(0xFFE06C75)
 
-/** Terminal translation languages shown in settings: stored value to label. */
-private val LANGUAGES = listOf(
-    "system" to R.string.language_system,
-    "es" to R.string.language_spanish
-)
-
 /** Tabs that can be the one shown when the app opens: stored value to label. */
 private val STARTUP_TABS = listOf(
     UiPrefs.TAB_SEARCH to R.string.client_tab_search,
     UiPrefs.TAB_PLAYLISTS to R.string.client_tab_playlists,
-    UiPrefs.TAB_HISTORY to R.string.client_tab_history
+    UiPrefs.TAB_HISTORY to R.string.client_tab_history,
+    "subscriptions" to R.string.ns_tab_subscriptions
 )
 
 /** Guidance points shown before the user picks a cookies file. */
@@ -129,7 +124,7 @@ private fun notificationSettings(ctx: Context) =
 private fun appDetails(ctx: Context) =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
 
-/** The YouTube cookies file the Python session hands to yt-dlp (yt_term.py looks for it by name). */
+/** The YouTube cookies file that yt-dlp reads (android_ytdlp.py looks for it by name). */
 private fun cookiesFile(ctx: Context) = File(ctx.filesDir, "cookies.txt")
 
 /** True when the text has at least one Netscape-format cookie line for YouTube or Google. */
@@ -208,17 +203,9 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
     val batteryAllowed = remember(resumes, changes) {
         ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) == true
     }
-    val languageFlow = remember(ctx.applicationContext) { TerminalPreferences.terminalLanguage(ctx.applicationContext) }
-    val savedLanguage by languageFlow.collectAsState(initial = null)
-    var selectedLanguage by remember { mutableStateOf<String?>(null) }
-    val language = selectedLanguage ?: savedLanguage
-    val terminalEnabledFlow = remember(ctx.applicationContext) { FeaturePrefs.terminalEnabled(ctx.applicationContext) }
-    val terminalEnabled by terminalEnabledFlow.collectAsState(initial = true)
     var appLanguage by remember { mutableStateOf(AppLanguage.saved(ctx)) }
     var startupTab by remember { mutableStateOf(UiPrefs.defaultTab(ctx)) }
     var clearDownloads by remember { mutableStateOf(UiPrefs.clearDownloadsOnClose(ctx)) }
-    val sessionStarted by TerminalHub.sessionStarted.collectAsState()
-    val translationAvailable by TerminalHub.translationAvailable.collectAsState()
     var cookiesSaved by remember { mutableStateOf(cookiesFile(ctx).isFile) }
     var cookiesInvalid by remember { mutableStateOf(false) }
     var cookiesGuide by remember { mutableStateOf(false) }
@@ -276,8 +263,6 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
                                     if (appLanguage != value) {
                                         appLanguage = value
                                         AppLanguage.save(ctx, value)
-                                        // The terminal output follows the device language when set to "system".
-                                        if (language == "system") TerminalHub.setLanguage(ctx, "system")
                                         ctx.findActivity()?.recreate()
                                     }
                                 }
@@ -350,8 +335,6 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
                 }
             }
 
-            FeatureSettings()
-
             SettingsSection(stringResource(R.string.settings_permissions_section)) {
                 PermissionRow(
                     stringResource(R.string.permission_notifications),
@@ -369,38 +352,13 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
                 ) { Text(stringResource(R.string.settings_open_system)) }
             }
 
-            if (language != null && terminalEnabled) {
-                SettingsSection(stringResource(R.string.language_section)) {
-                    Text(stringResource(R.string.language_section_desc), style = note)
-                    LANGUAGES.forEach { (value, label) ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .selectable(
-                                    selected = language == value,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        selectedLanguage = value
-                                        TerminalHub.setLanguage(ctx, value)
-                                    }
-                                )
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = language == value,
-                                onClick = null,
-                                colors = RadioButtonDefaults.colors(selectedColor = ACCENT, unselectedColor = FG)
-                            )
-                            Text(stringResource(label), style = body, modifier = Modifier.padding(start = 12.dp))
-                        }
-                    }
-                    if (sessionStarted && !translationAvailable) {
-                        Text(stringResource(R.string.language_unavailable), style = note)
-                    }
-                }
-            }
-
             ConfigSettings(resumes)
+
+            DataSettings {
+                startupTab = UiPrefs.defaultTab(ctx)
+                clearDownloads = UiPrefs.clearDownloadsOnClose(ctx)
+                changes++
+            }
 
             SettingsSection(stringResource(R.string.cookies_section)) {
                 Text(stringResource(R.string.cookies_desc), style = note)

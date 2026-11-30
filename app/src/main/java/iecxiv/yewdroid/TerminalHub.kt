@@ -1,11 +1,10 @@
 package iecxiv.yewdroid
 
 import android.content.Context
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.SurfaceView
-import androidx.compose.ui.text.AnnotatedString
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -13,63 +12,26 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
-import com.chaquo.python.PyObject
-import com.chaquo.python.Python
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 
-/** Longest a play request is considered pending (ms): the first extraction of a video can take a while. */
+/** Longest the "getting the video" notice stays up when nothing ends it (ms): the first extraction can take a while. */
 private const val PLAY_PENDING_MS = 45_000L
 
-/** Longest the suggestions wait for the tapped track to start before they are dropped (ms). */
-private const val RELATED_WAIT_MS = 90_000L
-
-/** Interface invoked by Python (yt_term.py). */
-interface TermSink {
-    fun write(s: String)
-    fun play(url: String, title: String, artist: String, thumb: String, lengthSec: Int)
-    fun video(on: Boolean)
-    fun mode(playing: Boolean)
-    fun stopPlayback()
-    /** The track playing was stopped only because a new play request replaces it (that request goes on). */
-    fun replaced()
-    /** yewtube is waiting for a command (the native client refreshes its results). */
-    fun idle()
-}
-
-/** Public named class so Chaquopy can call it from Python. */
-class HubSink : TermSink {
-    override fun write(s: String) { TerminalHub.onWrite(s) }
-    override fun play(url: String, title: String, artist: String, thumb: String, lengthSec: Int) {
-        TerminalHub.onPlay(url, title, artist, thumb)
-    }
-    override fun video(on: Boolean) { TerminalHub.onVideo(on) }
-    override fun mode(playing: Boolean) { TerminalHub.playing.value = playing }
-    override fun stopPlayback() { TerminalHub.onStopPlayback() }
-    override fun replaced() { TerminalHub.onReplaced() }
-    override fun idle() { TerminalHub.onIdle() }
-}
-
+/**
+ * What the screens and the media service share about playback: the player, what is playing, the queue shown, shuffle
+ * and repeat. The queue itself is [NativePlayback]; this object only holds the state and drives the ExoPlayer.
+ * (The name is kept from the time of the yewtube terminal, which no longer exists.)
+ */
 object TerminalHub {
-    private val buffer = TermBuffer()
-    private val _lines = MutableStateFlow<List<AnnotatedString>>(emptyList())
-    val lines: StateFlow<List<AnnotatedString>> = _lines
-    private val _client = MutableStateFlow(ClientState())
-    val client: StateFlow<ClientState> = _client
     private val _queue = MutableStateFlow(QueueState())
     val queue: StateFlow<QueueState> = _queue
-    private val _playlists = MutableStateFlow(PlaylistsState())
-    val playlists: StateFlow<PlaylistsState> = _playlists
     val playing = MutableStateFlow(false)
     val audioOn = MutableStateFlow(false)
     val nowPlaying = MutableStateFlow("")
@@ -77,10 +39,6 @@ object TerminalHub {
     val videoAspect = MutableStateFlow(16f / 9f)
     val positionMs = MutableStateFlow(0L)
     val durationMs = MutableStateFlow(0L)
-    val translationAvailable = MutableStateFlow(false)
-    val translated = MutableStateFlow(false)
-    /** True once the Python session has loaded the translation catalogue (or failed to). */
-    val sessionStarted = MutableStateFlow(false)
     /** Shuffle chosen in the player (the tracks after the current one are mixed). */
     val shuffle = MutableStateFlow(false)
     /** Repeat chosen in the player: 0 = off, 1 = the list, 2 = the current track. */
@@ -96,95 +54,60 @@ object TerminalHub {
      * found, so the queue can mark it at once. Null when nothing is pending; cleared when a track starts.
      */
     val pendingIndex = MutableStateFlow<Int?>(null)
-    /**
-     * Number of the result in the list that was tapped to play, while its video is still being found, so the
-     * list can mark it. Null when nothing is pending, when the wait has another cause (next, queue...), and
-     * as soon as the list on screen changes.
-     */
+    /** Number of the result tapped to play while its video is found (kept for the lists; nothing sets it now). */
     val pendingResult = MutableStateFlow<Int?>(null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val main = Handler(Looper.getMainLooper())
-    private val pending = AtomicBoolean(false)
-    private val sizes = Channel<Pair<Int, Int>>(Channel.CONFLATED)
-    @Volatile private var py: PyObject? = null
     @Volatile private var exo: ExoPlayer? = null
-    @Volatile private var nextVideo = false
     @Volatile private var appContext: Context? = null
-    /** Kept for the callers; playback now always runs in its own thread (see yt_term.py). */
-    @Volatile private var background = false
-    /** True once the current track was reported to Python as started (it then goes to the history). */
-    @Volatile private var startReported = false
-    /** True once a command was typed in the terminal: the list yewtube holds may no longer be the client's. */
-    @Volatile private var terminalTouched = false
-    /** Where to resume the track that is started again after the "show video" setting changed, and its title. */
-    @Volatile private var resumeMs = 0L
-    @Volatile private var resumeTitle = ""
-    /** When the play request made by a tap now pending was made (ms), to tell it from a later one. */
-    @Volatile private var playPendingSince = 0L
-    /** True from a tap on a result until its track starts. */
-    @Volatile private var tapPending = false
-    /** The command of that tap: tapping the same result again while it loads is ignored. */
-    @Volatile private var pendingLine: String? = null
+    /** The "show video" setting the last time it was looked at (null before the first look). */
+    @Volatile private var lastShowVideo: Boolean? = null
     /** When the "getting the video" notice was last raised (ms), so an old timeout cannot clear a newer one. */
     @Volatile private var loadingSince = 0L
-    /** Counts the taps that asked for YouTube's suggestions as the queue; an older one gives up when a newer one comes. */
-    @Volatile private var relatedToken = 0
+    /** True once the current track really sounded. */
+    @Volatile private var sounded = false
     /** True when Android refused audio focus to a track that never started: it starts when the app is in front. */
     @Volatile private var resumeOnForeground = false
     private var surface: SurfaceView? = null
     /** True while the video is shown in the mini player, where it does not keep the screen on. */
     private var miniVideo = false
     private var started = false
-    private val sink = HubSink()
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
-            // "ended" (the track finished by itself) differs from "next" (the user skipped) for repeat-one.
-            if (state == Player.STATE_ENDED && playing.value) {
-                // The next track is looked up now; say so when there is one (or the list or track repeats).
-                val q = _queue.value
-                if (q.index + 1 < q.items.size || repeat.value != 0) showLoading()
-                event("ended")
-            }
+            if (state == Player.STATE_ENDED && playing.value) NativePlayback.onEnded()
         }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             audioOn.value = isPlaying
+            if (isPlaying) sounded = true
             updateKeepScreenOn()
-            // The first time a track really sounds it is recorded in the history (not when it is only queued).
-            if (isPlaying && playing.value && !startReported) {
-                startReported = true
-                scope.launch { runCatching { py?.callAttr("track_started") } }
-            }
         }
+
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // Android does not give audio focus to an app in the background, which is what happens when a slow
             // track finishes loading after the user left: the player pauses itself before it ever sounded.
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS &&
-                playing.value && !startReported
+                playing.value && !sounded
             ) {
                 resumeOnForeground = true
             }
         }
+
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
                 videoAspect.value = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
             }
         }
+
         override fun onPlayerError(error: PlaybackException) {
-            onWrite("\n\u001b[31m[player] ${error.errorCodeName}\u001b[0m\n")
-            if (playing.value) {
-                showLoading()
-                event("next")
-            }
+            onWrite("[player] ${error.errorCodeName}")
+            if (playing.value) NativePlayback.onError()
         }
     }
 
-    private fun text(id: Int, vararg args: Any, fallback: String): String =
-        appContext?.getString(id, *args) ?: fallback
-
-    private fun tagFor(choice: String): String =
-        if (choice == "system") Locale.getDefault().toLanguageTag() else choice
+    private fun text(id: Int, fallback: String): String = appContext?.getString(id) ?: fallback
 
     fun registerPlayer(p: ExoPlayer) {
         exo = p
@@ -197,15 +120,9 @@ object TerminalHub {
         exo = null
     }
 
-    /** Sets the tapped command now pending (or none) together with the result number the list marks. */
-    private fun setPendingLine(line: String?) {
-        pendingLine = line
-        pendingResult.value = line?.takeWhile { it.isDigit() }?.toIntOrNull()
-    }
-
     /**
      * Raises the "getting the video" notice. It goes away when a track starts or playback stops, or after
-     * [PLAY_PENDING_MS] if neither is ever reported.
+     * [PLAY_PENDING_MS] if neither happens.
      */
     private fun showLoading() {
         val stamp = System.currentTimeMillis()
@@ -213,18 +130,14 @@ object TerminalHub {
         loadingPlay.value = true
         scope.launch {
             delay(PLAY_PENDING_MS)
-            if (loadingSince == stamp) {
-                loadingPlay.value = false
-                tapPending = false
-                setPendingLine(null)
-            }
+            if (loadingSince == stamp) loadingPlay.value = false
         }
     }
 
     /**
-     * Keeps the screen from turning off while a video is showing and playing in the terminal, the expanded
-     * player or fullscreen. It may turn off when the video is paused, the track is audio only, or the video
-     * is only in the mini player. Runs on the main thread, where the views live.
+     * Keeps the screen from turning off while a video is showing and playing in the expanded player or
+     * fullscreen. It may turn off when the video is paused, the track is audio only, or the video is only in
+     * the mini player. Runs on the main thread, where the views live.
      */
     private fun updateKeepScreenOn() {
         surface?.keepScreenOn = audioOn.value && videoOn.value && playing.value && !miniVideo
@@ -273,78 +186,16 @@ object TerminalHub {
         if (playing.value) main.post { exo?.play() }
     }
 
+    /**
+     * Starts the player clock (position and duration, once a second). [cols] and [rows] are kept only for the
+     * caller, which still passes them.
+     */
     @Synchronized
     fun ensureStarted(ctx: Context, cols: Int, rows: Int) {
-        sizes.trySend(cols to rows)
         if (started) return
         started = true
-        val dir = ctx.filesDir.absolutePath
-        val app = ctx.applicationContext
-        appContext = app
-        scope.launch {
-            val m = Python.getInstance().getModule("yt_term")
-            Python.getInstance().getModule("terminal_layout").callAttr("install", m)
-            val enabled = runCatching { TerminalPreferences.translateOutput(app).first() }.getOrDefault(false)
-            val choice = runCatching { TerminalPreferences.terminalLanguage(app).first() }.getOrDefault("system")
-            val available = runCatching {
-                val i18n = Python.getInstance().getModule("android_i18n")
-                i18n.callAttr("install", m)
-                i18n.callAttr("configure", tagFor(choice), enabled).toBoolean()
-            }.getOrDefault(false)
-            translationAvailable.value = available
-            translated.value = enabled && available
-            sessionStarted.value = true
-            py = m
-            runCatching { m.callAttr("set_background", background) }
-            runCatching { m.callAttr("set_play_mode", shuffle.value, repeat.value) }
-            val initial = sizes.tryReceive().getOrNull() ?: (cols to rows)
-            m.callAttr("start", sink, dir, initial.first, initial.second)
-            scope.launch { tick() }
-            for ((width, height) in sizes) {
-                runCatching { m.callAttr("resize", width, height) }.onFailure {
-                    onWrite("\n" + text(R.string.terminal_resize_failed, it.message.orEmpty(),
-                        fallback = "[terminal] Could not update the size: ${it.message.orEmpty()}") + "\n")
-                }
-            }
-        }
-    }
-
-    /** Kept for the callers; playback no longer depends on the view (see yt_term.py). */
-    fun setBackgroundPlayback(on: Boolean) {
-        background = on
-    }
-
-    /** Whether a terminal command was typed since the client screen was last built; reading it clears it. */
-    fun takeTerminalTouched(): Boolean {
-        val value = terminalTouched
-        terminalTouched = false
-        return value
-    }
-
-    fun setTranslated(ctx: Context, on: Boolean) {
-        if (!translationAvailable.value) return
-        translated.value = on
-        TerminalPreferences.saveTranslateOutput(ctx, on)
-        scope.launch {
-            runCatching {
-                Python.getInstance().getModule("android_i18n").callAttr("set_enabled", on)
-                py?.callAttr("request_redraw")
-            }
-        }
-    }
-
-    /** Changes the language the terminal output is translated to ("system" or a language code). */
-    fun setLanguage(ctx: Context, choice: String) {
-        TerminalPreferences.saveTerminalLanguage(ctx, choice)
-        if (!sessionStarted.value) return
-        scope.launch {
-            runCatching {
-                val i18n = Python.getInstance().getModule("android_i18n")
-                translationAvailable.value =
-                    i18n.callAttr("configure", tagFor(choice), translated.value).toBoolean()
-                py?.callAttr("request_redraw")
-            }
-        }
+        appContext = ctx.applicationContext
+        scope.launch { tick() }
     }
 
     private suspend fun tick() {
@@ -362,209 +213,64 @@ object TerminalHub {
     }
 
     /**
-     * When the "show video" setting changes (in Settings or with the set command) the track that is playing
-     * is started again with the other kind of stream, resuming where it was.
+     * When the "show video" setting changes (in Settings) the track that is playing is started again with the
+     * other kind of stream, resuming where it was.
      */
-    private fun applyVideoSetting() {
-        val module = py ?: return
-        val needed = runCatching { module.callAttr("sync_video_mode").toBoolean() }.getOrDefault(false)
-        if (needed) {
-            resumeMs = positionMs.value
-            resumeTitle = nowPlaying.value
+    private suspend fun applyVideoSetting() {
+        val wanted = runCatching { NativeSettingsStore.flag("SHOW_VIDEO") }.getOrNull() ?: return
+        val previous = lastShowVideo
+        lastShowVideo = wanted
+        if (previous != null && previous != wanted && playing.value) {
+            val at = positionMs.value
             showLoading()
-            runCatching { module.callAttr("restream") }
+            withContext(Dispatchers.Main) { NativePlayback.restartCurrent(at) }
         }
     }
 
+    /** What the player and the app report goes to Logcat (tag TerminalHub). */
     fun onWrite(s: String) {
-        buffer.append(s)
-        if (pending.compareAndSet(false, true)) {
-            scope.launch {
-                delay(40)
-                pending.set(false)
-                _lines.value = buffer.snapshot()
-            }
-        }
+        val line = s.trim()
+        if (line.isNotEmpty()) Log.d("TerminalHub", line)
     }
 
-    /** Called when yewtube waits for a command: refresh the native client's results and playlists. */
-    fun onIdle() {
-        scope.launch {
-            _client.value = runCatching {
-                parseClientState(
-                    Python.getInstance().getModule("yt_client").callAttr("snapshot").toString()
-                )
-            }.getOrElse { _client.value.copy(busy = false, ready = true) }
-            runCatching {
-                _playlists.value = parsePlaylistsState(
-                    Python.getInstance().getModule("yt_client").callAttr("playlists").toString()
-                )
-            }
-        }
-    }
-
-    private fun sendCommand(line: String) {
-        if (py == null) return
-        _client.value = _client.value.copy(busy = true)
-        scope.launch { runCatching { py?.callAttr("send", line) } }
-    }
-
-    /**
-     * Sends a yewtube command from the native client without echoing it in the terminal. The results the
-     * client shows may change with it, so the "same result tapped again" memory of [runPlay] and the mark on
-     * the tapped result are dropped.
-     */
-    fun runCommand(line: String) {
-        setPendingLine(null)
-        sendCommand(line)
-    }
-
-    /**
-     * Sends a command that starts playback. Getting the video can take many seconds the first time. Tapping
-     * the same result again while it loads is ignored (it would only start the lookup over); tapping another
-     * one replaces the pending request: the lookup of the first is cancelled and the new one starts at once.
-     * Returns false when the tap was ignored.
-     */
-    fun runPlay(line: String): Boolean {
-        if (py == null) return false
-        val now = System.currentTimeMillis()
-        if (tapPending && line == pendingLine && now - playPendingSince < PLAY_PENDING_MS) return false
-        playPendingSince = now
-        tapPending = true
-        setPendingLine(line)
-        showLoading()
-        sendCommand(line)
-        return true
-    }
-
-    /**
-     * Plays [line] (a command for the single video [videoId]) and, once that track is sounding, appends the
-     * videos YouTube suggests after it to the queue (see yt_related.py). The suggestions are asked for at
-     * once, in parallel with the lookup of the video, so they do not delay it. Returns false when the tap was
-     * ignored.
-     */
-    fun runPlayWithRelated(line: String, videoId: String): Boolean {
-        if (!runPlay(line)) return false
-        val token = ++relatedToken
-        scope.launch { queueRelated(videoId, token) }
-        return true
-    }
-
-    private suspend fun queueRelated(videoId: String, token: Int) {
-        val module = runCatching { Python.getInstance().getModule("yt_related") }.getOrNull() ?: return
-        val items = runCatching { module.callAttr("related", videoId).toString() }.getOrNull()
-        if (items == null || items == "[]") return
-        var waited = 0L
-        while (waited < RELATED_WAIT_MS && token == relatedToken) {
-            if (!loadingPlay.value && playing.value) {
-                val status = runCatching { module.callAttr("enqueue", videoId, items).toString() }.getOrDefault("error")
-                if (status == "ok") refreshQueue()
-                if (status != "wait") return
-            }
-            delay(500)
-            waited += 500
-        }
-    }
-
-    /** Sends several commands in order from one coroutine, so they cannot overtake each other. */
-    fun runCommands(vararg lines: String) {
-        if (py == null) return
-        setPendingLine(null)
-        _client.value = _client.value.copy(busy = true)
-        scope.launch { for (line in lines) runCatching { py?.callAttr("send", line) } }
-    }
-
-    /** Reads the tracks of the current playback (called each time a track starts). */
-    private fun refreshQueue() {
-        scope.launch {
-            runCatching {
-                _queue.value = parseQueueState(
-                    Python.getInstance().getModule("yt_client").callAttr("queue").toString()
-                )
-            }
-            // The queue now says which track is playing, so the entry marked while waiting is no longer needed.
-            pendingIndex.value = null
-        }
-    }
-
-    /** Skips to track [index] of the current playback queue; the entry is marked at once. */
+    /** Skips to track [index] of the playback queue. */
     fun jumpTo(index: Int) {
-        if (index in _queue.value.items.indices) {
-            pendingIndex.value = index
-            showLoading()
-        }
-        scope.launch {
-            runCatching { Python.getInstance().getModule("yt_client").callAttr("jump", index) }
-        }
-    }
-
-    /**
-     * Marks the entry next to the one shown as chosen ([delta] is +1 for next, -1 for previous), repeating
-     * presses move it further. At the end of the list it wraps only when the whole list repeats. Returns
-     * whether there is an entry to go to.
-     */
-    private fun markPending(delta: Int): Boolean {
-        val items = _queue.value.items
-        if (items.size < 2) return false
-        var target = (pendingIndex.value ?: _queue.value.index) + delta
-        if (target !in items.indices) {
-            if (repeat.value != 1) return false
-            target = (target + items.size) % items.size
-        }
-        pendingIndex.value = target
-        return true
+        NativePlayback.jumpTo(index)
     }
 
     /** Turns shuffle on or off; the queue shown is re-read because its order changes. */
     fun toggleShuffle() {
         shuffle.value = !shuffle.value
-        pushMode(refresh = true)
+        main.post { NativePlayback.onModeChanged() }
     }
 
     /** Cycles the repeat mode: off, the list, the current track. */
     fun cycleRepeat() {
         repeat.value = (repeat.value + 1) % 3
-        pushMode(refresh = false)
+        main.post { NativePlayback.onModeChanged() }
     }
 
-    private fun pushMode(refresh: Boolean) {
-        scope.launch {
-            runCatching { py?.callAttr("set_play_mode", shuffle.value, repeat.value) }
-            if (refresh) refreshQueue()
-        }
-    }
-
-    fun onVideo(on: Boolean) { nextVideo = on }
-
-    fun onPlay(url: String, title: String, artist: String, thumb: String) {
-        // The video is in hand and starting: it is no longer a pending request.
+    /**
+     * Starts a track of the queue: sets what the screens show and gives the stream to the player. [startMs] is where
+     * to begin (a track started again after a setting changed resumes there).
+     */
+    fun playNative(url: String, title: String, artist: String, video: Boolean, startMs: Long = 0L) {
         loadingPlay.value = false
-        tapPending = false
-        setPendingLine(null)
         resumeOnForeground = false
-        // The same track started again after the "show video" setting changed resumes where it was.
-        val start = if (resumeMs > 0L && title == resumeTitle) resumeMs else 0L
-        resumeMs = 0L
-        resumeTitle = ""
+        sounded = false
         nowPlaying.value = title
-        videoOn.value = nextVideo
-        positionMs.value = start
+        videoOn.value = video
+        positionMs.value = startMs
         durationMs.value = 0L
-        // A new track: it is reported to the history once it really starts sounding.
-        startReported = false
-        // yewtube is free to answer commands while a track plays, so it is playing, not busy.
-        _client.value = _client.value.copy(busy = false)
-        refreshQueue()
+        playing.value = true
         main.post {
             val p = exo
             if (p == null) {
-                onWrite("\n\u001b[31m" + text(R.string.player_unavailable,
-                    fallback = "[player] playback service unavailable") + "\u001b[0m\n")
-                event("stop")
+                onWrite(text(R.string.player_unavailable, "[player] playback service unavailable"))
+                playing.value = false
             } else {
-                val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist)
-                    .setArtworkUri(if (thumb.isNotBlank()) Uri.parse(thumb) else null).build()
-                p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), start)
+                val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist).build()
+                p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), startMs)
                 p.prepare()
                 p.play()
             }
@@ -572,23 +278,15 @@ object TerminalHub {
         }
     }
 
-    /**
-     * The track playing was stopped because a new play request replaces it. The sound stops, but the request
-     * is still being resolved, so the "getting the video" notice and the tap memory stay as they are.
-     */
-    fun onReplaced() {
-        main.post {
-            exo?.stop()
-            exo?.clearMediaItems()
-            updateKeepScreenOn()
-        }
+    /** The queue shown in the players (the queue publishes it here). */
+    fun setQueueState(state: QueueState) {
+        _queue.value = state
+        pendingIndex.value = null
     }
 
-    fun onStopPlayback() {
-        // Playback ended, or a play request failed before starting: nothing is pending any more.
+    /** The queue ended or was stopped: nothing plays and nothing is pending any more. */
+    fun stopNative() {
         loadingPlay.value = false
-        tapPending = false
-        setPendingLine(null)
         resumeOnForeground = false
         playing.value = false
         nowPlaying.value = ""
@@ -604,21 +302,6 @@ object TerminalHub {
         }
     }
 
-    private fun event(action: String) {
-        scope.launch { runCatching { py?.callAttr("player_event", action) } }
-    }
-
-    fun sendLine(line: String) {
-        terminalTouched = true
-        onWrite(line + "\n")
-        scope.launch { runCatching { py?.callAttr("send", line) } }
-    }
-
-    fun interrupt() {
-        if (playing.value) event("stop")
-        else scope.launch { runCatching { py?.callAttr("interrupt") } }
-    }
-
     fun seekTo(ms: Long) {
         positionMs.value = ms
         main.post { exo?.seekTo(ms) }
@@ -626,18 +309,10 @@ object TerminalHub {
 
     fun control(action: String) {
         when (action) {
+            "next", "prev", "stop" -> NativePlayback.control(action)
             "toggle" -> main.post { exo?.let { it.playWhenReady = !it.playWhenReady } }
             "seekf" -> main.post { exo?.let { it.seekTo(it.currentPosition + 10_000) } }
             "seekb" -> main.post { exo?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } }
-            "next" -> {
-                if (markPending(+1)) showLoading()
-                event(action)
-            }
-            "prev" -> {
-                if (markPending(-1)) showLoading()
-                event(action)
-            }
-            else -> event(action)
         }
     }
 }

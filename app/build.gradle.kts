@@ -42,13 +42,15 @@ android {
         applicationId = "iecxiv.yewdroid"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10005
-        versionName = "1.0.5"
+        versionCode = 10006
+        versionName = "1.0.6"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // NewPipeExtractor needs java.nio and java.time APIs that are missing below Android 13 (minSdk 26 here).
+        isCoreLibraryDesugaringEnabled = true
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
@@ -149,7 +151,6 @@ chaquopy {
     defaultConfig {
         version = "3.13"
         pip {
-            install("yewtube")
             install("yt-dlp==2026.11.23")
             install("yt-dlp-ejs==0.8.0")
         }
@@ -170,4 +171,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.activity:activity-compose:1.9.3")
+    // Extracts YouTube search, playlists and streams without yewtube (GPL-3.0). Needs the desugaring below.
+    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }

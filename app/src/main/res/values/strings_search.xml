@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ns_filter_button">Search filter</string>
+    <string name="ns_filter_all">All</string>
+    <string name="ns_filter_videos">Videos</string>
+    <string name="ns_filter_channels">Channels</string>
+    <string name="ns_filter_playlists">Playlists</string>
+    <string name="ns_filter_songs">Songs</string>
+    <string name="ns_filter_albums">Albums</string>
+    <string name="ns_tab_subscriptions">Channels</string>
+    <string name="ns_subs_empty">No subscriptions yet. Open a channel and tap Subscribe.</string>
+    <string name="ns_subscribe">Subscribe</string>
+    <string name="ns_unsubscribe">Unsubscribe</string>
+    <string name="ns_subscribers">%1$s subscribers</string>
+    <string name="ns_channel_shorts">Shorts</string>
+    <string name="ns_channel_live">Live</string>
+</resources>

@@ -15,7 +15,7 @@ _lock = threading.RLock()
 _jobs = []
 _trackers = {}
 _pending = queue.Queue()
-_state = {"worker": None, "next": 0, "pushed": 0.0, "file": None}
+_state = {"worker": None, "next": 0, "pushed": 0.0, "file": None, "folder": None}
 _FINISHED = ("done", "error", "cancelled")
 _KEYS = ("id", "ytid", "title", "kind", "format_id", "label", "state", "percent", "stage", "path",
          "error")
@@ -76,15 +76,10 @@ def _extract(ytid):
     raise last
 
 
-def formats(ytid):
-    """JSON with the audio and video options yt-dlp offers for a video."""
-    result = {"audio": [], "video": [], "error": "", "encoder": ""}
-    try:
-        from android_dl_encode import selected
-        profile = selected()
-        result["encoder"] = str(profile.get("name", "")) if profile else ""
-    except Exception:
-        _log()
+def formats(ytid, encoder_name=""):
+    """JSON with the audio and video options yt-dlp offers for a video. [encoder_name] is the encoding preset the
+    audio downloads will use (empty for none); it is only shown in the picker."""
+    result = {"audio": [], "video": [], "error": "", "encoder": str(encoder_name or "")}
     try:
         info = _extract(ytid)
         usable = [f for f in ((info or {}).get("formats") or []) if f.get("url") and not f.get("has_drm")]
@@ -165,10 +160,13 @@ def _clear_on_close():
         return False
 
 
-def configure(path):
+def configure(path, folder=""):
     """Sets the file that keeps the list and loads it; unfinished downloads become interrupted.
-    With the clear-on-close setting on, the list from the previous run is dropped instead."""
+    With the clear-on-close setting on, the list from the previous run is dropped instead.
+    [folder] is where downloads are worked on; the app gives it, no yewtube session is involved."""
     path = str(path)
+    if folder:
+        _state["folder"] = str(folder)
     if _state.get("file") == path:
         return True
     loaded, top = [], 0
@@ -216,8 +214,9 @@ def _find(job_id):
 
 
 def _download(job, tracker, clients):
-    from mps_youtube import config
-    folder = config.DDIR.get
+    folder = _state.get("folder")
+    if not folder:
+        raise RuntimeError("The download folder is not configured")
     if job["kind"] == "audio":
         from android_audio_download import download_audio
         from android_video_download import _publish
@@ -252,9 +251,11 @@ def _run(job):
     def on_stage(name, fraction):
         start, end = weights.get(name, (0.0, 1.0))
         with _lock:
+            changed = job.get("stage") != name
             job["stage"] = name
             job["percent"] = round(100.0 * (start + (end - start) * fraction), 1)
-        _push()
+        # A new stage is always published, so the notification never keeps showing the previous one.
+        _push(changed)
 
     tracker = Progress(on_stage)
     _trackers[job["id"]] = tracker
@@ -302,28 +303,31 @@ def _loop():
         _push(True)
 
 
-def enqueue(ytid, title, kind, format_id, label):
+def enqueue(ytid, title, kind, format_id, label, encoder_json="", keep=False, problem=""):
+    """Queues a download. For audio, [encoder_json] is the encoding preset to convert with (empty to keep the
+    file as it is) and [keep] whether to export the original too: the app gives them, as they are now. A
+    non-empty [problem] lists the download as failed with that message."""
     kind = "audio" if kind == "audio" else "video"
-    profile, problem, keep = None, "", False
-    if kind == "audio":
-        # The preset and the keep-original switch as they are now are the ones this download uses,
-        # even if settings change meanwhile.
+    profile, keep, problem = None, bool(keep), str(problem or "")
+    if kind == "audio" and not problem:
         try:
-            from android_dl_encode import check, keep_original, selected
-            profile = selected()
+            text = str(encoder_json or "")
+            profile = json.loads(text) if text else None
             if profile:
+                from android_dl_encode import check
                 check(profile)
-                keep = keep_original()
         except Exception as error:
             lines = [line.strip() for line in _clean(error).splitlines() if line.strip()]
             problem = (lines[0] if lines else "Error")[:200]
+    if kind != "audio":
+        profile, keep = None, False
     with _lock:
         _state["next"] += 1
         shown = str(label) + (" \u2192 " + str(profile.get("name", "")) if profile and not problem else "")
         job = {"id": _state["next"], "ytid": str(ytid), "title": str(title), "kind": kind,
                "format_id": str(format_id), "label": shown, "state": "error" if problem else "queued",
                "percent": 0.0, "stage": "", "path": "", "error": problem,
-               "encoder": None if problem else profile, "keep_original": bool(keep and not problem)}
+               "encoder": None if problem else profile, "keep_original": bool(keep and profile and not problem)}
         _jobs.append(job)
         if not problem:
             worker = _state["worker"]

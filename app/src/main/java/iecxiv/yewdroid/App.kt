@@ -17,6 +17,8 @@ class App : Application() {
         DownloadHub.appContext = applicationContext
         if (!Python.isStarted()) Python.start(AndroidPlatform(this))
         DownloadHub.restore()
+        // yt-dlp gets its JavaScript runtime and cookies here, so downloads do not depend on the yewtube session.
+        Thread({ runCatching { Python.getInstance().getModule("android_ytdlp").callAttr("install") } }, "yewdroid-ytdlp").start()
         // "Clear the downloads list on close": when the main screen is closed for good (not recreated),
         // the finished downloads are removed from the list. If the process is killed instead, the list is
         // emptied the next time it is loaded (android_downloads.configure).

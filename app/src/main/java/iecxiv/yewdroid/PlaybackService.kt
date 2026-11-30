@@ -87,7 +87,7 @@ class PlaybackService : MediaSessionService() {
      * in case the process is killed before this finishes).
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (ClientPrefs.clearDownloadsOnClose(this)) DownloadHub.clearFinished()
+        if (UiPrefs.clearDownloadsOnClose(this)) DownloadHub.clearFinished()
         if (TerminalHub.playing.value) TerminalHub.control("stop")
         session?.player?.run {
             pause()

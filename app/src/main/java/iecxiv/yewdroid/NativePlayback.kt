@@ -1,0 +1,184 @@
+package iecxiv.yewdroid
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import org.schabi.newpipe.extractor.Page
+
+enum class NativeMode { ONE, REST, RELATED }
+
+/** Main-thread native queue. Settings/history failures are separate from stream failures. */
+object NativePlayback {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var queue: List<NpItem> = emptyList()
+    private var unshuffled: List<NpItem>? = null
+    private var index = 0
+    private var token = 0
+    private var generation = 0
+    private var failures = 0
+    private var relatedPending = false
+    private var videoOverride: Boolean? = null
+    private var job: Job? = null
+    private var tailJob: Job? = null
+
+    fun play(items: List<NpItem>, tapped: NpItem, mode: NativeMode, video: Boolean? = null,
+        moreUrl: String? = null, morePage: Page? = null) {
+        val videos = items.filter { !it.isPlaylist && it.id.isNotEmpty() }
+        val at = videos.indexOfFirst { it === tapped }.takeIf { it >= 0 } ?: videos.indexOfFirst { it.id == tapped.id }
+        if (at < 0) return
+        tailJob?.cancel()
+        val gen = ++generation
+        queue = if (mode == NativeMode.REST) videos.drop(at) else listOf(videos[at])
+        unshuffled = null
+        index = 0
+        failures = 0
+        relatedPending = mode == NativeMode.RELATED
+        videoOverride = video
+        if (TerminalHub.shuffle.value) shuffleRest()
+        publishQueue()
+        start(0)
+        if (mode == NativeMode.REST && moreUrl != null && morePage != null) loadTail(moreUrl, morePage, gen)
+    }
+
+    fun control(action: String) { when (action) { "next" -> step(1); "prev" -> step(-1); "stop" -> stop() } }
+    fun jumpTo(position: Int) { if (position in queue.indices) start(position) }
+
+    /** Starts the current track again, from [resumeMs], with the kind of stream the settings ask for now. */
+    fun restartCurrent(resumeMs: Long) {
+        if (index in queue.indices) start(index, resumeMs)
+    }
+
+    fun onEnded() {
+        when {
+            TerminalHub.repeat.value == 2 -> start(index)
+            index + 1 < queue.size -> start(index + 1)
+            TerminalHub.repeat.value == 1 && queue.isNotEmpty() -> start(0)
+            else -> stop()
+        }
+    }
+    fun onError() { fail() }
+    fun onModeChanged() {
+        if (queue.isEmpty()) return
+        if (TerminalHub.shuffle.value) shuffleRest() else restoreOrder()
+        publishQueue()
+    }
+    fun reset() {
+        job?.cancel(); tailJob?.cancel(); token++; generation++
+        queue = emptyList(); unshuffled = null; relatedPending = false; videoOverride = null
+    }
+    private fun stop() { reset(); TerminalHub.stopNative() }
+    private fun step(delta: Int) {
+        if (queue.isEmpty()) return
+        var target = (TerminalHub.pendingIndex.value ?: index) + delta
+        if (target !in queue.indices) {
+            if (TerminalHub.repeat.value != 1) return
+            target = (target + queue.size) % queue.size
+        }
+        start(target)
+    }
+
+    private fun start(position: Int, resumeMs: Long = 0L) {
+        if (position !in queue.indices) { stop(); return }
+        index = position
+        val item = queue[position]
+        val ticket = ++token
+        job?.cancel()
+        TerminalHub.loadingPlay.value = true
+        TerminalHub.pendingIndex.value = position
+        val forced = videoOverride
+        videoOverride = null
+        job = scope.launch {
+            try {
+                val ctx = DownloadHub.appContext
+                val configured = ctx != null && ensureNativeSettings(ctx)
+                if (!configured) {
+                    TerminalHub.onWrite("[settings] ${NativeSettingsStore.error.value ?: "Settings migration pending"}")
+                    if (ticket == token) stop()
+                    return@launch
+                }
+            } catch (cancelled: CancellationException) {
+                if (cancelled is kotlinx.coroutines.TimeoutCancellationException) {
+                    TerminalHub.onWrite("[settings] Migration timed out; retry playback")
+                    if (ticket == token) stop()
+                    return@launch
+                }
+                throw cancelled
+            } catch (failure: Exception) {
+                TerminalHub.onWrite("[settings] ${failure.message}")
+                if (ticket == token) stop()
+                return@launch
+            }
+            if (ticket != token) return@launch
+            if (position == 0 && resumeMs == 0L && NativeSettingsStore.flag("ALWAYS_REPEAT") == true && TerminalHub.repeat.value == 0) TerminalHub.cycleRepeat()
+            try {
+                val video = forced ?: (NativeSettingsStore.flag("SHOW_VIDEO") == true)
+                val stream = NewPipeClient.resolve(item.id, video)
+                if (ticket != token) return@launch
+                val title = stream.title.ifBlank { item.title }
+                val author = stream.author.ifBlank { item.author }
+                TerminalHub.playNative(stream.url, title, author, stream.hasVideo, resumeMs)
+                failures = 0
+                // Starting the same track again after a setting changed is not a new play: no new history entry.
+                if (resumeMs == 0L && LibraryStore.ready.value && NativeSettingsStore.flag("HISTORY") == true) {
+                    runCatching { LibraryStore.record(LibraryTrack(item.id, title,
+                        if (stream.lengthSec > 0) stream.lengthSec else item.lengthSec, author, item.channelUrl)) }
+                        .onFailure { TerminalHub.onWrite("[history] ${it.message}") }
+                }
+                if (relatedPending) {
+                    relatedPending = false
+                    val extra = stream.related.filter { candidate ->
+                        !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id }
+                    }.distinctBy { it.id }
+                    queue = queue + extra; unshuffled = unshuffled?.plus(extra)
+                }
+                publishQueue()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (ticket == token) { TerminalHub.onWrite("[player] ${failure.message}"); fail() }
+            }
+        }
+    }
+
+    private fun loadTail(url: String, first: Page, gen: Int) {
+        tailJob = scope.launch {
+            var page: Page? = first
+            try {
+                while (page != null && gen == generation) {
+                    val more = NewPipeClient.playlistMore(url, page)
+                    if (gen != generation) return@launch
+                    val extra = more.items.filter { candidate ->
+                        !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id }
+                    }.distinctBy { it.id }
+                    if (extra.isNotEmpty()) { queue = queue + extra; unshuffled = unshuffled?.plus(extra); publishQueue() }
+                    page = more.next
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { TerminalHub.onWrite("[queue] ${failure.message}") }
+        }
+    }
+    private fun fail() {
+        failures++
+        when {
+            failures >= 3 || queue.isEmpty() -> stop()
+            index + 1 < queue.size -> start(index + 1)
+            TerminalHub.repeat.value == 1 && failures < queue.size -> start(0)
+            else -> stop()
+        }
+    }
+    private fun shuffleRest() {
+        if (unshuffled != null || queue.size < 2) return
+        unshuffled = queue; queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
+    }
+    private fun restoreOrder() {
+        val original = unshuffled ?: return
+        unshuffled = null
+        val id = queue.getOrNull(index)?.id
+        queue = original; index = original.indexOfFirst { it.id == id }.coerceAtLeast(0)
+    }
+    private fun publishQueue() {
+        TerminalHub.setQueueState(QueueState(queue.map { QueueItem(it.id, it.title, it.lengthSec, it.author) }, index))
+    }
+}
