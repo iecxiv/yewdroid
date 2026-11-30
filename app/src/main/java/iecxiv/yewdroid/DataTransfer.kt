@@ -99,13 +99,15 @@ object DataTransfer {
 
     private fun tracksJson(tracks: List<LibraryTrack>) = JSONArray(tracks.map {
         JSONObject().put("id", it.id).put("title", it.title).put("length", it.lengthSec).put("author", it.author)
+            .put("channel", it.channelUrl)
     })
 
     private fun parseTracks(array: JSONArray): List<LibraryTrack> = (0 until array.length()).mapNotNull { index ->
         val item = array.optJSONObject(index)
         val id = item?.optString("id").orEmpty()
         if (item == null || id.isBlank()) null
-        else LibraryTrack(id, item.optString("title"), item.optInt("length"), item.optString("author"))
+        else LibraryTrack(id, item.optString("title"), item.optInt("length"), item.optString("author"),
+            item.optString("channel"))
     }
 
     private suspend fun libraryJson(context: Context, app: Context): JSONObject {
@@ -196,7 +198,7 @@ object DataTransfer {
             if (value != null && NativeSettingsStore.set(key, value)) applied++ else skipped++
         }
         val tab = node.optString("startupTab")
-        if (tab == UiPrefs.TAB_SEARCH || tab == UiPrefs.TAB_PLAYLISTS || tab == UiPrefs.TAB_HISTORY) {
+        if (tab == UiPrefs.TAB_SEARCH || tab == UiPrefs.TAB_PLAYLISTS || tab == UiPrefs.TAB_HISTORY || tab == "subscriptions") {
             UiPrefs.saveDefaultTab(app, tab)
         }
         if (node.has("clearDownloads")) UiPrefs.saveClearDownloadsOnClose(app, node.optBoolean("clearDownloads"))
