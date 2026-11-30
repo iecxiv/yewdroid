@@ -213,8 +213,8 @@ private object NativeResults {
     }
 }
 
-private fun LibraryTrack.asItem() = NpItem(id, title, author, lengthSec)
-private fun NpItem.asTrack() = LibraryTrack(id, title, lengthSec, author)
+private fun LibraryTrack.asItem() = NpItem(id, title, author, lengthSec, channelUrl = channelUrl)
+private fun NpItem.asTrack() = LibraryTrack(id, title, lengthSec, author, channelUrl)
 
 @Composable
 private fun channelTabLabel(filter: String): String = when (filter) {
