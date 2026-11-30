@@ -12,6 +12,7 @@ import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -19,7 +20,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.GZIPInputStream
 
-/** One result: a video, or a YouTube playlist when [isPlaylist] (then [id] is the playlist URL). */
+/**
+ * One result: a video, or a YouTube playlist when [isPlaylist] (then [id] is the playlist URL and [count] the
+ * number of videos in it, -1 when unknown).
+ */
 data class NpItem(
     val id: String,
     val title: String,
@@ -28,11 +32,12 @@ data class NpItem(
     val views: Long = -1,
     val date: String = "",
     val isPlaylist: Boolean = false,
-    val url: String = ""
+    val url: String = "",
+    val count: Long = -1
 )
 
-/** A page of results and the reference to the next one (null at the end of the list). */
-data class NpPage(val items: List<NpItem>, val next: Page?)
+/** A page of results and the reference to the next one (null at the end of the list); [title] names a playlist. */
+data class NpPage(val items: List<NpItem>, val next: Page?, val title: String = "")
 
 /** What the player needs to start a video: the stream, its metadata and YouTube's related videos. */
 data class NpStream(
@@ -82,8 +87,8 @@ private object HttpDownloader : Downloader() {
 }
 
 /**
- * YouTube search and stream lookup through NewPipeExtractor. Every call blocks on the network, so they run
- * on the IO dispatcher. Not used by the screens yet.
+ * YouTube search, playlists and stream lookup through NewPipeExtractor. Every call blocks on the network, so they
+ * run on the IO dispatcher.
  */
 object NewPipeClient {
     @Volatile private var ready = false
@@ -113,6 +118,23 @@ object NewPipeClient {
         toPage(extractor.getPage(next))
     }
 
+    /** First page of the videos of the playlist at [url], with its name. */
+    suspend fun playlist(url: String): NpPage = withContext(Dispatchers.IO) {
+        init()
+        val info = PlaylistInfo.getInfo(ServiceList.YouTube, url)
+        NpPage(
+            items = info.relatedItems.mapNotNull(::toItem),
+            next = if (info.hasNextPage()) info.nextPage else null,
+            title = info.name.orEmpty()
+        )
+    }
+
+    /** The page of the playlist at [url] after the one that returned [next]. */
+    suspend fun playlistMore(url: String, next: Page): NpPage = withContext(Dispatchers.IO) {
+        init()
+        toPage(PlaylistInfo.getMoreItems(ServiceList.YouTube, url, next))
+    }
+
     /** Resolves a video to a playable stream: audio only, or video with sound when [wantVideo] is true. */
     suspend fun resolve(videoId: String, wantVideo: Boolean): NpStream = withContext(Dispatchers.IO) {
         init()
@@ -138,7 +160,7 @@ object NewPipeClient {
     private fun height(resolution: String?): Int =
         resolution.orEmpty().takeWhile { it.isDigit() }.toIntOrNull() ?: 0
 
-    private fun toPage(page: ListExtractor.InfoItemsPage<InfoItem>): NpPage =
+    private fun toPage(page: ListExtractor.InfoItemsPage<out InfoItem>): NpPage =
         NpPage(page.items.mapNotNull(::toItem), if (page.hasNextPage()) page.nextPage else null)
 
     private fun toItem(item: InfoItem): NpItem? = when (item) {
@@ -156,7 +178,8 @@ object NewPipeClient {
             title = item.name.orEmpty(),
             author = item.uploaderName.orEmpty(),
             isPlaylist = true,
-            url = item.url.orEmpty()
+            url = item.url.orEmpty(),
+            count = item.streamCount
         )
         else -> null
     }

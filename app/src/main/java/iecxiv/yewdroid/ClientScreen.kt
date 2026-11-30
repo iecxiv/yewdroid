@@ -104,6 +104,11 @@ private object ClientMemory {
     var searchItems: List<NpItem> = emptyList()
     var searchNext: Page? = null
     var searchQuery = ""
+    // The YouTube playlist opened from the results (null when none), its name, and the results kept to go back to.
+    var playlistUrl: String? = null
+    var playlistTitle = ""
+    var stashItems: List<NpItem> = emptyList()
+    var stashNext: Page? = null
 
     /** The tab to show: the one that was open, or else the one chosen in Settings. */
     fun initialSection(ctx: Context): Section {
@@ -132,7 +137,8 @@ private object ClientMemory {
     /** Keeps the screen's state; the tab and typed text only if the app is not closing. */
     fun save(
         finishing: Boolean, currentSection: Section, currentQuery: String, currentPlaylist: String?,
-        from: Section, started: Boolean, items: List<NpItem>, next: Page?, searched: String
+        from: Section, started: Boolean, items: List<NpItem>, next: Page?, searched: String,
+        openUrl: String?, openTitle: String, keptItems: List<NpItem>, keptNext: Page?
     ) {
         resultsFrom = from
         if (finishing) {
@@ -143,6 +149,10 @@ private object ClientMemory {
             searchItems = emptyList()
             searchNext = null
             searchQuery = ""
+            playlistUrl = null
+            playlistTitle = ""
+            stashItems = emptyList()
+            stashNext = null
         } else {
             section = currentSection
             query = currentQuery
@@ -151,6 +161,10 @@ private object ClientMemory {
             searchItems = items
             searchNext = next
             searchQuery = searched
+            playlistUrl = openUrl
+            playlistTitle = openTitle
+            stashItems = keptItems
+            stashNext = keptNext
         }
     }
 }
@@ -191,7 +205,8 @@ private val thumbnails = LruCache<String, ImageBitmap>(120)
 
 /** A search result as a row of the list; [n] is its position, starting at 1. */
 private fun NpItem.toClientItem(n: Int) = ClientItem(
-    n = n, id = id, title = title, lengthSec = lengthSec, author = author, views = formatViews(views), date = date
+    n = n, id = id, title = title, lengthSec = lengthSec, author = author, views = formatViews(views), date = date,
+    count = if (isPlaylist && count >= 0) count.toString() else ""
 )
 
 private fun formatViews(count: Long): String = when {
@@ -226,9 +241,14 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     // Name of the saved playlist shown inside the Playlists tab, if one is open.
     var openedPlaylist by rememberSaveable { mutableStateOf(ClientMemory.openedPlaylist) }
     // The search results, the reference to the next page, the text that asked for them and the loading flags.
+    // While a YouTube playlist is open they hold its videos instead, and the results go to the stash.
     var searchItems by remember { mutableStateOf(ClientMemory.searchItems) }
     var searchNext by remember { mutableStateOf(ClientMemory.searchNext) }
     var searchQuery by remember { mutableStateOf(ClientMemory.searchQuery) }
+    var youtubePlaylist by remember { mutableStateOf(ClientMemory.playlistUrl) }
+    var youtubePlaylistTitle by remember { mutableStateOf(ClientMemory.playlistTitle) }
+    var stashItems by remember { mutableStateOf(ClientMemory.stashItems) }
+    var stashNext by remember { mutableStateOf(ClientMemory.stashNext) }
     var searchLoading by remember { mutableStateOf(false) }
     var searchLoadingMore by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf("") }
@@ -256,19 +276,22 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         else searches.filter { it.contains(typed, ignoreCase = true) && !it.equals(typed, ignoreCase = true) }
     }
     val searching = section == Section.SEARCH
-    val showHistory = searching && focused && suggestions.isNotEmpty()
+    val showHistory = searching && youtubePlaylist == null && focused && suggestions.isNotEmpty()
     val waiting = waitSeq?.let { state.seq < it } ?: false
     val shownItems = if (waiting) emptyList() else state.items
     val shownMessage = if (waiting) "" else state.message
     val shownPages = if (waiting) 0 else state.pages
     // The rows of the Search tab come from the search results kept here; the other tabs show the yewtube list.
     val searchRows = remember(searchItems) { searchItems.mapIndexed { index, item -> item.toClientItem(index + 1) } }
+    // The YouTube playlists among the results are shown as playlists, not as videos.
+    val playlistRows = remember(searchItems) { searchItems.filter { it.isPlaylist }.map { it.id }.toSet() }
     // Playback runs in its own thread in every view, so nothing has to be switched here.
     DisposableEffect(Unit) {
         onDispose {
             ClientMemory.save(
                 ctx.activityFinishing(), section, query, openedPlaylist,
-                resultsFrom, startupDone, searchItems, searchNext, searchQuery
+                resultsFrom, startupDone, searchItems, searchNext, searchQuery,
+                youtubePlaylist, youtubePlaylistTitle, stashItems, stashNext
             )
         }
     }
@@ -330,11 +353,16 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    /** What the list on screen was asked for: the playlist's address while one is open, else the search text. */
+    fun listKey(): String = youtubePlaylist ?: searchQuery
+
     fun search() {
         val text = query.trim().trimStart('.', '/').trim()
         if (text.isNotEmpty()) {
             focus.clearFocus()
             TerminalPreferences.addSearch(ctx, text)
+            youtubePlaylist = null
+            youtubePlaylistTitle = ""
             searchQuery = text
             searchItems = emptyList()
             searchNext = null
@@ -344,39 +372,82 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             scope.launch {
                 try {
                     val page = NewPipeClient.search(text)
-                    if (searchQuery == text) {
-                        // YouTube playlists in the results are not opened yet: only videos are listed.
-                        searchItems = page.items.filter { !it.isPlaylist }
+                    if (listKey() == text) {
+                        searchItems = page.items
                         searchNext = page.next
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    if (searchQuery == text) searchError = error.message ?: error.javaClass.simpleName
+                    if (listKey() == text) searchError = error.message ?: error.javaClass.simpleName
                 }
-                if (searchQuery == text) searchLoading = false
+                if (listKey() == text) searchLoading = false
             }
         }
     }
 
-    /** Asks for the next page of the results and appends it (videos already listed are skipped). */
+    /** Opens a YouTube playlist of the results: its videos replace them, and the results wait to be restored. */
+    fun openYoutubePlaylist(item: NpItem) {
+        if (youtubePlaylist != null) return
+        focus.clearFocus()
+        stashItems = searchItems
+        stashNext = searchNext
+        youtubePlaylist = item.url
+        youtubePlaylistTitle = item.title
+        searchItems = emptyList()
+        searchNext = null
+        searchError = ""
+        searchLoadingMore = false
+        searchLoading = true
+        scope.launch {
+            try {
+                val page = NewPipeClient.playlist(item.url)
+                if (youtubePlaylist == item.url) {
+                    searchItems = page.items.filter { !it.isPlaylist }
+                    searchNext = page.next
+                    if (page.title.isNotEmpty()) youtubePlaylistTitle = page.title
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (youtubePlaylist == item.url) searchError = error.message ?: error.javaClass.simpleName
+            }
+            if (youtubePlaylist == item.url) searchLoading = false
+        }
+    }
+
+    /** Leaves the open YouTube playlist and shows the results again. */
+    fun closeYoutubePlaylist() {
+        youtubePlaylist = null
+        youtubePlaylistTitle = ""
+        searchItems = stashItems
+        searchNext = stashNext
+        stashItems = emptyList()
+        stashNext = null
+        searchError = ""
+        searchLoading = false
+        searchLoadingMore = false
+    }
+
+    /** Asks for the next page of the list on screen and appends it (videos already listed are skipped). */
     fun loadMore() {
         val next = searchNext ?: return
-        if (searchLoading || searchLoadingMore || searchQuery.isEmpty()) return
-        val asked = searchQuery
+        if (searchLoading || searchLoadingMore || listKey().isEmpty()) return
+        val asked = listKey()
+        val inPlaylist = youtubePlaylist != null
         searchLoadingMore = true
         scope.launch {
             try {
-                val page = NewPipeClient.searchMore(asked, next)
-                if (searchQuery == asked) {
+                val page = if (inPlaylist) NewPipeClient.playlistMore(asked, next) else NewPipeClient.searchMore(asked, next)
+                if (listKey() == asked) {
                     val known = searchItems.map { it.id }.toSet()
-                    searchItems = searchItems + page.items.filter { !it.isPlaylist && it.id !in known }
+                    searchItems = searchItems + page.items.filter { (!inPlaylist || !it.isPlaylist) && it.id !in known }
                     searchNext = page.next
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (searchQuery == asked) {
+                if (listKey() == asked) {
                     searchError = error.message ?: error.javaClass.simpleName
                     // No retry loop on a failure: the list ends here until a new search.
                     searchNext = null
@@ -426,7 +497,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         } else if (section == Section.DOWNLOADS) {
             DownloadsScreen(Modifier.weight(1f).fillMaxWidth())
         } else {
-            if (searching) {
+            if (searching && youtubePlaylist == null) {
                 SearchBox(
                     query = query,
                     onQuery = { text -> query = text },
@@ -434,12 +505,15 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                     onSearch = { search() }
                 )
             }
+            if (searching && youtubePlaylist != null) {
+                OpenedPlaylistBar(youtubePlaylistTitle) { closeYoutubePlaylist() }
+            }
             if (section == Section.PLAYLISTS) {
                 OpenedPlaylistBar(openedPlaylist.orEmpty()) { openedPlaylist = null }
             }
-            // The playback selector is not shown in the saved playlists: a tap there always plays the track and
-            // queues the rest of that playlist (see below).
-            if (queueMode != null && section != Section.PLAYLISTS) {
+            // The playback selector is not shown inside playlists (saved or from YouTube): a tap there always plays
+            // the track and queues the rest of that playlist (see below).
+            if (queueMode != null && section != Section.PLAYLISTS && youtubePlaylist == null) {
                 QueueModeRow(
                     mode = queueMode,
                     showSave = searching && searchRows.isNotEmpty(),
@@ -505,17 +579,27 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                 // In a saved playlist a tap plays the track and queues the whole rest of the playlist, written as
                 // an explicit range up to the last row shown; the chosen playback mode does not apply there.
                 val listEnd = if (listName != null) shownItems.lastOrNull()?.n else null
-                // What a tap on a search result queues, from the playback selector.
-                val nativeMode = when (queueMode) {
-                    QueueMode.NONE -> NativeMode.ONE
-                    QueueMode.RELATED -> NativeMode.RELATED
-                    else -> NativeMode.REST
+                // What a tap on a search result queues, from the playback selector; inside a YouTube playlist it
+                // is always the rest of the playlist.
+                val nativeMode = if (youtubePlaylist != null) {
+                    NativeMode.REST
+                } else {
+                    when (queueMode) {
+                        QueueMode.NONE -> NativeMode.ONE
+                        QueueMode.RELATED -> NativeMode.RELATED
+                        else -> NativeMode.REST
+                    }
                 }
                 val playSearch: (ClientItem, Boolean?) -> Unit = { row, video ->
                     val tapped = searchItems.getOrNull(row.n - 1)
                     if (tapped != null) {
-                        searchTapped = tapped.id
-                        NativePlayback.play(searchItems, tapped, nativeMode, video)
+                        if (tapped.isPlaylist) {
+                            openYoutubePlaylist(tapped)
+                        } else {
+                            searchTapped = tapped.id
+                            // Inside a YouTube playlist the pages not loaded yet join the queue in the background.
+                            NativePlayback.play(searchItems, tapped, nativeMode, video, youtubePlaylist, searchNext)
+                        }
                     }
                 }
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (searching) searchListState else rememberLazyListState()) {
@@ -532,7 +616,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                         }
                         ResultRow(
                             item,
-                            playlist = !searching && state.mode == "ytpl",
+                            playlist = if (searching) item.id in playlistRows else state.mode == "ytpl",
                             queueRest = listName != null || queueMode == null || queueMode == QueueMode.PAGE,
                             related = listName == null && queueMode == QueueMode.RELATED,
                             queueEnd = listEnd,
@@ -555,7 +639,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     ClientDialogs(
         saving = saving,
         onSavingChange = { saving = it },
-        onSaveName = { name -> addToPlaylist(name, searchRows) },
+        onSaveName = { name -> addToPlaylist(name, searchRows.filter { it.id !in playlistRows }) },
         adding = adding,
         onAddingChange = { adding = it },
         addingNative = addingNative,
@@ -651,7 +735,7 @@ private fun SearchBox(
     }
 }
 
-/** Back arrow and name of the playlist opened inside the Playlists tab. */
+/** Back arrow and name of the playlist opened inside the Playlists tab or from the search results. */
 @Composable
 private fun OpenedPlaylistBar(name: String, onBack: () -> Unit) {
     val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
@@ -818,9 +902,9 @@ private fun SearchHistoryPanel(
  * green as the playing entry of the queue, and its title turns green. [related] makes a tap play only that video
  * and queue the videos YouTube suggests after it. [queueEnd], when given, is the number of the last row of the
  * list: a tap then queues the range up to it. With [native] (the Search tab) the row plays through
- * [onNativePlay] (video: null follows the settings, true or false forces it) and its share and open-with actions
- * work on the video's link. [onRemove], when given, adds a menu entry named [removeLabel] (remove from the
- * opened playlist, or from the history).
+ * [onNativePlay] (video: null follows the settings, true or false forces it; a playlist row opens the playlist)
+ * and its share and open-with actions work on the video's link. [onRemove], when given, adds a menu entry named
+ * [removeLabel] (remove from the opened playlist, or from the history).
  */
 @Composable
 private fun ResultRow(

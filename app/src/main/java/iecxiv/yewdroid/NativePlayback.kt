@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.Page
 
 /** What a tap on a video queues: only that video, the rest of the list from it, or YouTube's suggestions after it. */
 enum class NativeMode { ONE, REST, RELATED }
@@ -26,20 +27,30 @@ object NativePlayback {
     private var index = 0
     // Counts the starts, so a lookup that was replaced by a newer one is dropped when it ends.
     private var token = 0
+    // Counts the queues (a new play or a reset), so the pages still being loaded for an old one are dropped.
+    private var generation = 0
     private var failures = 0
     private var relatedPending = false
     // Video or audio forced for the first track only (null: follow the "show video" setting).
     private var videoOverride: Boolean? = null
     private var job: Job? = null
+    private var tailJob: Job? = null
 
     /**
      * Plays [tapped], which must be one of [items], and queues what [mode] says. [video] forces video (true) or
-     * audio only (false) for that first track; null follows the "show video" setting.
+     * audio only (false) for that first track; null follows the "show video" setting. When the list is a YouTube
+     * playlist, [moreUrl] and [morePage] (the page after the ones in [items]) make the rest of its pages join the
+     * queue in the background, so the whole playlist plays.
      */
-    fun play(items: List<NpItem>, tapped: NpItem, mode: NativeMode, video: Boolean? = null) {
+    fun play(
+        items: List<NpItem>, tapped: NpItem, mode: NativeMode, video: Boolean? = null,
+        moreUrl: String? = null, morePage: Page? = null
+    ) {
         val videos = items.filter { !it.isPlaylist && it.id.isNotEmpty() }
         val at = videos.indexOfFirst { it.id == tapped.id }
         if (at < 0) return
+        tailJob?.cancel()
+        val gen = ++generation
         queue = if (mode == NativeMode.REST) videos.subList(at, videos.size).toList() else listOf(videos[at])
         unshuffled = null
         index = 0
@@ -49,6 +60,7 @@ object NativePlayback {
         if (TerminalHub.shuffle.value) shuffleRest()
         publishQueue()
         start(0)
+        if (mode == NativeMode.REST && moreUrl != null && morePage != null) loadTail(moreUrl, morePage, gen)
     }
 
     /** Next, previous or stop pressed while this queue plays. */
@@ -95,7 +107,9 @@ object NativePlayback {
     /** Something else (the Python playback) took the player: forget this queue without touching the player. */
     fun reset() {
         job?.cancel()
+        tailJob?.cancel()
         token++
+        generation++
         queue = emptyList()
         unshuffled = null
         relatedPending = false
@@ -167,6 +181,35 @@ object NativePlayback {
                     TerminalHub.onWrite("\n\u001b[31m[player] " + (error.message ?: error.javaClass.simpleName) + "\u001b[0m\n")
                     fail()
                 }
+            }
+        }
+    }
+
+    /**
+     * Loads the pages of a YouTube playlist that follow [first] and appends their videos to the queue, one page
+     * after the other, until the playlist ends or another queue replaces this one.
+     */
+    private fun loadTail(url: String, first: Page, gen: Int) {
+        tailJob = scope.launch {
+            var page: Page? = first
+            try {
+                while (page != null && gen == generation) {
+                    val more = NewPipeClient.playlistMore(url, page)
+                    if (gen != generation) return@launch
+                    val extra = more.items.filter { candidate ->
+                        !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id }
+                    }
+                    if (extra.isNotEmpty()) {
+                        queue = queue + extra
+                        unshuffled = unshuffled?.plus(extra)
+                        publishQueue()
+                    }
+                    page = more.next
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The queue keeps what was loaded.
             }
         }
     }
