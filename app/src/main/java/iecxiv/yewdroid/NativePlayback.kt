@@ -124,7 +124,7 @@ object NativePlayback {
                 // Starting the same track again after a setting changed is not a new play: no new history entry.
                 if (resumeMs == 0L && LibraryStore.ready.value && NativeSettingsStore.flag("HISTORY") == true) {
                     runCatching { LibraryStore.record(LibraryTrack(item.id, title,
-                        if (stream.lengthSec > 0) stream.lengthSec else item.lengthSec, author)) }
+                        if (stream.lengthSec > 0) stream.lengthSec else item.lengthSec, author, item.channelUrl)) }
                         .onFailure { TerminalHub.onWrite("[history] ${it.message}") }
                 }
                 if (relatedPending) {
