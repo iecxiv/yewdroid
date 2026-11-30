@@ -150,6 +150,8 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     val loading by TerminalHub.loadingPlay.collectAsState()
     val downloads by DownloadHub.downloads.collectAsState()
     val formats by DownloadHub.formats.collectAsState()
+    val settings by NativeSettingsStore.options.collectAsState()
+    val columns = resultColumns(settings)
     val modeFlow = remember(ctx.applicationContext) { FeaturePrefs.queueMode(ctx.applicationContext) }
     val savedMode by modeFlow.collectAsState(initial = QueueMode.PAGE)
     var pickedMode by remember { mutableStateOf<QueueMode?>(null) }
@@ -210,6 +212,12 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) {
         TerminalHub.ensureStarted(ctx.applicationContext, 100, 24)
         LibraryMigration.start(ctx.applicationContext)
+    }
+    LaunchedEffect(Unit) {
+        try { ensureNativeSettings(ctx.applicationContext) }
+        catch (cancelled: CancellationException) {
+            if (cancelled !is kotlinx.coroutines.TimeoutCancellationException) throw cancelled
+        } catch (_: Exception) { }
     }
     LaunchedEffect(searchTab, NativeResults.items.size, NativeResults.next, NativeResults.busy, NativeResults.error) {
         if (searchTab) snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -312,7 +320,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (searchTab) listState else localState) {
                     itemsIndexed(items, key = { index, item -> "$index-${item.id}" }) { _, item ->
-                        NativeResultRow(item, loading && tapped == item.id, ready,
+                        NativeResultRow(item, loading && tapped == item.id, ready, columns,
                             onPlay = { play(item, it) }, onAdd = { add = item },
                             onDownload = { DownloadHub.loadFormats(item.id, item.title, it) },
                             onRemove = if (historyTab) ({ edit { LibraryStore.removeFromHistory(item.id) } })
@@ -354,7 +362,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean,
+private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean, columns: Set<String>?,
     onPlay: (Boolean?) -> Unit, onAdd: () -> Unit, onDownload: (String) -> Unit,
     onRemove: (() -> Unit)?, removeLabel: Int) {
     val ctx = LocalContext.current
@@ -364,16 +372,21 @@ private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean
         if (!item.isPlaylist) {
             Box(Modifier.width(120.dp).aspectRatio(16f / 9f)) {
                 Thumbnail(item.id, Modifier.fillMaxSize())
-                if (item.lengthSec > 0) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
+                if (item.lengthSec > 0 && (columns == null || "time" in columns)) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).background(Color(0xCC000000)).padding(3.dp))
             }
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(item.title, color = if (marked) ACCENT else FG, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val detail = listOf(item.author, if (item.isPlaylist && item.count >= 0) item.count.toString() else "",
-                if (!item.isPlaylist && item.views >= 0) item.views.toString() else "", item.date).filter { it.isNotBlank() }.joinToString(" · ")
-            Text(detail, color = MUTED, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val detail = listOfNotNull(
+                item.author.takeIf { columns == null || "user" in columns },
+                if (item.isPlaylist && item.count >= 0) item.count.toString() else null,
+                if (!item.isPlaylist && item.views >= 0 && (columns == null || "views" in columns)) item.views.toString() else null,
+                item.date.takeIf { columns == null || "date" in columns },
+                item.id.takeIf { !item.isPlaylist && columns != null && "ytid" in columns }
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            if (detail.isNotEmpty()) Text(detail, color = MUTED, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (!item.isPlaylist) Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.client_more_options), tint = FG) }
