@@ -14,11 +14,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.chaquo.python.Python
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -60,15 +57,15 @@ internal fun ConfigSettings(resumes: Int) {
     val scope = rememberCoroutineScope()
     val options by NativeSettingsStore.options.collectAsState()
     val storeError by NativeSettingsStore.error.collectAsState()
-    val client by TerminalHub.client.collectAsState()
+    val encoder by EncoderStore.state.collectAsState()
+    val encoderError by EncoderStore.error.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
-    var encoding by remember { mutableStateOf<ConfigState?>(null) }
     var editing by remember { mutableStateOf<ConfigOption?>(null) }
-    var keep by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var editingLowRes by remember { mutableStateOf(false) }
+    val ffmpeg = remember(resumes) { EncoderStore.ffmpegPackaged(ctx) }
     val fg = Color(0xFFDCDFE4)
     val accent = Color(0xFF98C379)
 
@@ -77,19 +74,11 @@ internal fun ConfigSettings(resumes: Int) {
         error = null
         try {
             if (!ensureNativeSettings(ctx.applicationContext)) error = NativeSettingsStore.error.value
+            EncoderStore.load(ctx.applicationContext)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) { error = failure.message }
         finally { busy = false }
-    }
-    LaunchedEffect(client.ready, resumes, retry) {
-        if (client.ready) withContext(Dispatchers.IO) {
-            try {
-                val current = parseConfigState(Python.getInstance().getModule("android_settings").callAttr("snapshot").toString())
-                val original = Python.getInstance().getModule("android_dl_encode").callAttr("keep_original").toBoolean()
-                withContext(Dispatchers.Main) { encoding = current; keep = original }
-            } catch (failure: Exception) { withContext(Dispatchers.Main) { error = failure.message } }
-        }
     }
     fun change(key: String, value: String) {
         scope.launch {
@@ -109,9 +98,9 @@ internal fun ConfigSettings(resumes: Int) {
                     error = NativeSettingsStore.error.value
                     return@launch
                 }
-                // The encoding preset still lives with the download engine: it is reset too when that is ready.
-                if (client.ready) withContext(Dispatchers.IO) {
-                    Python.getInstance().getModule("android_settings").callAttr("reset")
+                if (!EncoderStore.select(EncoderStore.NONE)) {
+                    error = EncoderStore.error.value ?: "No se pudo restablecer el preset de codificación"
+                    return@launch
                 }
                 retry++
             } catch (cancelled: CancellationException) {
@@ -121,7 +110,7 @@ internal fun ConfigSettings(resumes: Int) {
     }
     SettingsSection(stringResource(R.string.cfgui_section)) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent)
-        (error ?: storeError)?.let {
+        (error ?: storeError ?: encoderError)?.let {
             Text(it, color = Color(0xFFE06C75))
             TextButton(onClick = { retry++ }, enabled = !busy) { Text("Reintentar") }
         }
@@ -150,38 +139,24 @@ internal fun ConfigSettings(resumes: Int) {
             }
         }
         Text("Orden: ordena los resultados ya cargados. «date» es aproximado y «rating» no está disponible.", color = Color.Gray)
-        TextButton(onClick = { confirmReset = true }, enabled = options != null) { Text("Restablecer ajustes") }
+        TextButton(onClick = { confirmReset = true }, enabled = options != null && encoder != null) { Text("Restablecer ajustes") }
     }
-    encoding?.let { current ->
+    encoder?.let { current ->
         SettingsSection(stringResource(R.string.cfgui_encoding_section)) {
             Text(stringResource(R.string.cfgui_encoding_desc), color = Color.Gray)
-            Text(stringResource(if (current.ffmpeg) R.string.cfgui_ffmpeg_on else R.string.cfgui_ffmpeg_off), color = accent)
-            current.encoders.forEach { preset ->
-                Row(Modifier.fillMaxWidth().clickable {
-                    scope.launch {
-                        try {
-                            val ok = withContext(Dispatchers.IO) {
-                                JSONObject(Python.getInstance().getModule("android_settings").callAttr("set_value", "ENCODER", preset.index.toString()).toString()).optBoolean("ok")
-                            }
-                            if (ok) retry++ else error = "No se pudo guardar el preset"
-                        } catch (failure: Exception) { error = failure.message }
-                    }
-                }, verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(current.encoder == preset.index, onClick = null)
+            Text(stringResource(if (ffmpeg) R.string.cfgui_ffmpeg_on else R.string.cfgui_ffmpeg_off), color = accent)
+            current.profiles.forEach { preset ->
+                Row(Modifier.fillMaxWidth().clickable { scope.launch { EncoderStore.select(preset.name) } },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(current.selected == preset.name, onClick = null)
                     Column { Text(preset.name, color = fg); if (preset.ext.isNotBlank()) Text(preset.ext, color = Color.Gray) }
                 }
             }
-            val converting = current.encoders.firstOrNull { it.index == current.encoder }?.ext?.let { it.isNotEmpty() && it != "COPY" } == true
+            val converting = current.selectedProfile.ext.let { it.isNotEmpty() && it != "COPY" }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.cfgui_keep_original), color = fg, modifier = Modifier.weight(1f))
-                Switch(keep && converting, enabled = converting, onCheckedChange = { value ->
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) { Python.getInstance().getModule("android_dl_encode").callAttr("set_keep_original", value) }
-                            keep = value
-                        } catch (failure: Exception) { error = failure.message }
-                    }
-                })
+                Switch(current.keepOriginal && converting, enabled = converting,
+                    onCheckedChange = { value -> scope.launch { EncoderStore.setKeepOriginal(value) } })
             }
             TextButton(onClick = { ctx.startActivity(Intent(ctx, EncoderEditorActivity::class.java)) }) { Text(stringResource(R.string.cfgui_edit_presets)) }
         }
