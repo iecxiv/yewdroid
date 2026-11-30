@@ -83,7 +83,11 @@ object NewPipeClient {
         toPage(PlaylistInfo.getMoreItems(ServiceList.YouTube, url, next))
     }
 
-    /** Native settings must be loaded before resolving. Formats are preferences, never conversion requests. */
+    /**
+     * Native settings must be loaded before resolving. Formats are preferences, never conversion requests.
+     * When no video with sound fits MAX_RES, LOWRES decides: "up" plays the lowest resolution above the limit,
+     * "audio" respects the limit and plays the sound only (as the terminal side did).
+     */
     suspend fun resolve(videoId: String, wantVideo: Boolean): NpStream = withContext(Dispatchers.IO) {
         init()
         val settings = checkNotNull(NativeSettingsStore.options.value) { "Native settings not loaded" }
@@ -91,12 +95,21 @@ object NewPipeClient {
             ?: throw IllegalStateException("Missing setting: $key")
         val maxHeight = option("MAX_RES").toInt()
         require(maxHeight > 0)
+        val lowRes = option("LOWRES")
         val audioFormat = option("AUDIO_FORMAT").lowercase()
         val videoFormat = option("VIDEO_FORMAT").lowercase()
         val info = StreamInfo.getInfo("https://www.youtube.com/watch?v=$videoId")
         val videos = info.videoStreams.filter { it.isUrl() && it.getContent().isNotBlank() && !it.isVideoOnly() }
         val bounded = videos.filter { height(it) in 1..maxHeight }
-        val video = if (wantVideo) selectVideo(bounded, videoFormat) else null
+        val preferredVideo = if (wantVideo) selectVideo(bounded, videoFormat) else null
+        val fallbackVideo = if (wantVideo && preferredVideo == null && lowRes == "up") {
+            selectLowestAbove(videos.filter { height(it) > maxHeight }, videoFormat)
+        } else null
+        val video = preferredVideo ?: fallbackVideo
+        if (wantVideo && preferredVideo == null) {
+            val what = if (video != null) "playing at ${height(video)}p" else "playing audio only"
+            TerminalHub.onWrite("[max_res] No stream up to ${maxHeight}p for this video: $what.")
+        }
         val audio = selectAudio(info.audioStreams.filter { it.isUrl() && it.getContent().isNotBlank() }, audioFormat)
         val selected: Stream = video ?: audio ?: if (!wantVideo) {
             // A combined stream can still be used for audio playback, but stays within the video limit.
@@ -104,13 +117,12 @@ object NewPipeClient {
         } else {
             throw IllegalStateException("No video within ${maxHeight}p and no playable audio stream for $videoId")
         }
-        val hasVideo = wantVideo && video != null
-        if (wantVideo && video == null) TerminalHub.onWrite("[streams] No combined video within ${maxHeight}p; playing audio only")
-        val preferred = if (hasVideo) videoFormat else audioFormat
-        if (preferred != "auto" && suffix(selected) != preferred) {
-            TerminalHub.onWrite("[streams] Preferred $preferred unavailable; using ${suffix(selected).ifBlank { "unknown format" }}")
+        val hasVideo = video != null
+        val wantedFormat = if (hasVideo) videoFormat else audioFormat
+        if (wantedFormat != "auto" && suffix(selected) != wantedFormat) {
+            TerminalHub.onWrite("[streams] Preferred $wantedFormat unavailable; using ${suffix(selected).ifBlank { "unknown format" }}")
         }
-        TerminalHub.onWrite("[streams] ${if (hasVideo) "video ${height(video!!)}p" else "audio"}, format=${suffix(selected)}, max=${maxHeight}p")
+        TerminalHub.onWrite("[streams] ${video?.let { "video ${height(it)}p" } ?: "audio"}, format=${suffix(selected)}, max=${maxHeight}p")
         NpStream(selected.getContent(), info.name.orEmpty(), info.uploaderName.orEmpty(),
             info.duration.coerceAtLeast(0).toInt(), hasVideo, info.relatedItems.mapNotNull(::toItem))
     }
@@ -122,6 +134,13 @@ object NewPipeClient {
     private fun selectVideo(streams: List<VideoStream>, preferred: String): VideoStream? {
         val matches = if (preferred == "auto") streams else streams.filter { suffix(it) == preferred }
         return (matches.ifEmpty { streams }).maxWithOrNull(compareBy<VideoStream> { height(it) }.thenBy { it.getFps() }.thenBy { it.getBitrate() })
+    }
+    /** The lowest resolution of [streams] (all above the limit), preferring the chosen format at that height. */
+    private fun selectLowestAbove(streams: List<VideoStream>, preferred: String): VideoStream? {
+        val lowest = streams.minOfOrNull { height(it) } ?: return null
+        val atLowest = streams.filter { height(it) == lowest }
+        val matches = if (preferred == "auto") atLowest else atLowest.filter { suffix(it) == preferred }
+        return (matches.ifEmpty { atLowest }).maxWithOrNull(compareBy<VideoStream> { it.getFps() }.thenBy { it.getBitrate() })
     }
     private fun selectAudio(streams: List<AudioStream>, preferred: String): AudioStream? {
         val matches = if (preferred == "auto") streams else streams.filter { suffix(it) == preferred }

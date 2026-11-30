@@ -76,6 +76,7 @@ internal fun ConfigSettings(resumes: Int) {
     var editing by remember { mutableStateOf<ConfigOption?>(null) }
     var keep by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    var editingLowRes by remember { mutableStateOf(false) }
     val fg = Color(0xFFDCDFE4)
     val accent = Color(0xFF98C379)
 
@@ -143,6 +144,16 @@ internal fun ConfigSettings(resumes: Int) {
                 }
                 if (option.kind == "bool") Switch(option.flag, onCheckedChange = { change(option.key, if (it) "1" else "0") })
             }
+            if (option.key == "MAX_RES") options?.firstOrNull { it.key == "LOWRES" }?.let { lowRes ->
+                Row(Modifier.fillMaxWidth().clickable { editingLowRes = true }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.lowres_title), color = fg)
+                        Text(stringResource(R.string.lowres_desc), color = Color.Gray)
+                        Text(stringResource(if (lowRes.value == "audio") R.string.lowres_audio else R.string.lowres_up), color = accent)
+                    }
+                }
+            }
         }
         Text("Orden: ordena los resultados ya cargados. «date» es aproximado y «rating» no está disponible.", color = Color.Gray)
         TextButton(onClick = { confirmReset = true }, enabled = options != null && client.ready) { Text("Restablecer ajustes") }
@@ -186,6 +197,24 @@ internal fun ConfigSettings(resumes: Int) {
         text = { Text("Todos los ajustes de esta sección vuelven a sus valores por defecto, incluido el preset de codificación.") },
         confirmButton = { TextButton(onClick = { confirmReset = false; resetAll() }) { Text("Restablecer") } },
         dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(stringResource(R.string.dialog_cancel)) } })
+    if (editingLowRes) AlertDialog(onDismissRequest = { editingLowRes = false },
+        title = { Text(stringResource(R.string.lowres_title)) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            val currentLowRes = options?.firstOrNull { it.key == "LOWRES" }?.value
+            listOf(Triple("up", R.string.lowres_up, R.string.lowres_up_desc),
+                Triple("audio", R.string.lowres_audio, R.string.lowres_audio_desc)).forEach { (value, label, description) ->
+                Row(Modifier.fillMaxWidth().clickable { change("LOWRES", value); editingLowRes = false }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.Top) {
+                    RadioButton(currentLowRes == value, onClick = null)
+                    Column(Modifier.padding(start = 12.dp)) {
+                        Text(stringResource(label))
+                        Text(stringResource(description), color = Color.Gray)
+                    }
+                }
+            }
+        } },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = { editingLowRes = false }) { Text(stringResource(R.string.dialog_cancel)) } })
     editing?.let { option ->
         var columns by remember(option.key) { mutableStateOf(option.value.split(' ').filter { it.isNotEmpty() }.toSet()) }
         AlertDialog(onDismissRequest = { editing = null },

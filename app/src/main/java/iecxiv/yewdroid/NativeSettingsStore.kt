@@ -20,8 +20,10 @@ object NativeSettingsStore {
     val options: StateFlow<List<ConfigOption>?> = _options
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
-    private val keys = setOf("SHOW_VIDEO", "HISTORY", "MAX_RES", "AUDIO_FORMAT",
+    private val required = setOf("SHOW_VIDEO", "HISTORY", "MAX_RES", "AUDIO_FORMAT",
         "VIDEO_FORMAT", "ORDER", "COLUMNS", "ALWAYS_REPEAT")
+    /** LOWRES is optional when reading: a file saved before it existed gets it from the legacy export once. */
+    private val keys = required + "LOWRES"
 
     /** Load existing native settings, or invoke a legacy export exactly once. Never substitute defaults on failure. */
     suspend fun initialize(context: Context, export: suspend () -> String): Boolean = withContext(Dispatchers.IO) {
@@ -33,8 +35,15 @@ object NativeSettingsStore {
             try {
                 val exists = target.exists() || File(target.path + ".bak").exists()
                 val raw = if (exists) atomic.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() } else export()
-                val loaded = decode(raw)
-                if (!exists) write(target, loaded)
+                var loaded = decode(raw)
+                var changed = !exists
+                if (loaded.none { it.key == "LOWRES" }) {
+                    val legacy = decode(export()).firstOrNull { it.key == "LOWRES" }
+                        ?: error("Legacy export has no LOWRES setting")
+                    loaded = loaded + legacy
+                    changed = true
+                }
+                if (changed) write(target, loaded)
                 _options.value = loaded
                 _error.value = null
                 true
@@ -77,11 +86,18 @@ object NativeSettingsStore {
         }
     }
 
-    /** Replaces every option with a complete snapshot (used by the reset to defaults); validated and saved before publishing. */
+    /**
+     * Replaces the options with a complete snapshot (used by the reset to defaults); validated and saved before
+     * publishing. LOWRES keeps its current native value: the reset does not touch it, as before.
+     */
     suspend fun replace(raw: String): Boolean = withContext(Dispatchers.IO) {
         lock.withLock {
             try {
-                val loaded = decode(raw)
+                val decoded = decode(raw)
+                val lowRes = _options.value?.firstOrNull { it.key == "LOWRES" }
+                    ?: decoded.firstOrNull { it.key == "LOWRES" }
+                val fresh = decoded.filter { it.key != "LOWRES" }
+                val loaded = if (lowRes != null) fresh + lowRes else fresh
                 write(checkNotNull(file) { "Settings are not loaded yet" }, loaded)
                 _options.value = loaded
                 _error.value = null
@@ -115,7 +131,7 @@ object NativeSettingsStore {
             if (key == "MAX_RES") require(option.value.toInt() > 0)
             found += option
         }
-        require(found.map { it.key }.toSet() == keys) { "Incomplete legacy settings export" }
+        require(found.map { it.key }.toSet().containsAll(required)) { "Incomplete legacy settings export" }
         return found
     }
 
