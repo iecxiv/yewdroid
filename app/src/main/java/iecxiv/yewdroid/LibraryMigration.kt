@@ -1,7 +1,6 @@
 package iecxiv.yewdroid
 
 import android.content.Context
-import com.chaquo.python.Python
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9,9 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class LibraryMigrationState(val running: Boolean = false, val error: String? = null)
 
@@ -33,15 +30,7 @@ object LibraryMigration {
                     check(LibraryStore.error.value == null) {
                         LibraryStore.error.value ?: "Existing library cannot be read"
                     }
-                    TerminalHub.ensureStarted(app, 100, 24)
-                    val sessionReady = withTimeoutOrNull(60_000L) {
-                        TerminalHub.client.first { it.ready }
-                        true
-                    } ?: false
-                    check(sessionReady) { "Legacy session did not become ready; retry migration" }
-                    val json = Python.getInstance().getModule("yt_client")
-                        .callAttr("export_library").toString()
-                    LibraryStore.importFromPython(json)
+                    LibraryStore.importFromLegacyFiles(app.filesDir)
                 }
                 _state.value = LibraryMigrationState()
             } catch (cancelled: CancellationException) {

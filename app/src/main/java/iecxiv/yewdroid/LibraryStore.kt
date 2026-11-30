@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileFilter
 
  data class LibraryTrack(val id: String, val title: String, val lengthSec: Int = 0, val author: String = "")
  data class LibraryPlaylist(val name: String, val tracks: List<LibraryTrack>)
@@ -20,6 +21,7 @@ import java.io.File
 object LibraryStore {
     private const val FILE = "library.json"
     private const val MAX_HISTORY = 500
+    private val VIDEO_ID = Regex("(?:[?&]v=|youtu[.]be/|/embed/|/shorts/)([A-Za-z0-9_-]{11})")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var file: File? = null
     private val _playlists = MutableStateFlow<List<LibraryPlaylist>>(emptyList())
@@ -53,18 +55,34 @@ object LibraryStore {
         }
     }
 
-    /** Called on IO. Throws on invalid export or failed save, leaving ready false for a retry. */
+    /**
+     * Called on IO. Takes the saved playlists and the history the old yewtube session left as .m3u files (config/
+     * mps-youtube/playlists/*.m3u and play_history.m3u), read directly, with no Python. No files means a new, empty
+     * library. Throws on legacy data that cannot be read, or on a failed save, leaving ready false for a retry.
+     */
     @Synchronized
-    fun importFromPython(json: String) {
+    fun importFromLegacyFiles(filesDir: File) {
         if (_ready.value) return
         try {
             val target = checkNotNull(file) { "Load the library before migration" }
             check(!target.exists() && !File(target.path + ".bak").exists()) {
                 "Existing library could not be read; migration will not overwrite it"
             }
-            val root = JSONObject(json)
-            val lists = readPlaylists(root.getJSONObject("playlists"))
-            val tracks = readTracks(root.getJSONArray("history")).reversed().take(MAX_HISTORY)
+            val legacy = File(filesDir, "config/mps-youtube")
+            val folder = File(legacy, "playlists")
+            val historyFile = File(legacy, "play_history.m3u")
+            check(folder.isDirectory || !(File(legacy, "playlist_v2").isFile || File(legacy, "playlist3").isFile)) {
+                "Old playlists were never converted to .m3u files; they cannot be imported"
+            }
+            check(historyFile.isFile || !File(legacy, "play_history").isFile) {
+                "The old play history was never converted to an .m3u file; it cannot be imported"
+            }
+            val lists = sortedByName(
+                folder.listFiles(FileFilter { it.isFile && it.name.endsWith(".m3u") })
+                    ?.map { LibraryPlaylist(it.name.removeSuffix(".m3u"), readM3u(it)) }.orEmpty()
+            )
+            val oldestFirst = if (historyFile.isFile) readM3u(historyFile) else emptyList()
+            val tracks = oldestFirst.reversed().distinctBy { it.id }.take(MAX_HISTORY)
             writeAtomic(target, encode(lists, tracks))
             _playlists.value = lists
             _history.value = tracks
@@ -140,6 +158,38 @@ object LibraryStore {
 
     private fun checkReady() = check(_ready.value) { "Library migration is pending" }
     private fun sortedByName(list: List<LibraryPlaylist>) = list.sortedBy { it.name.lowercase() }
+
+    /**
+     * An .m3u file as yewtube writes it: a #EXTM3U header and, per track, a #EXTINF:length,title line followed by
+     * the video's URL. Entries whose URL has no video id are skipped, as yewtube skips them. An empty file is an
+     * empty list; a file with content but no header (a plain URL list, which yewtube resolves online) is an error.
+     */
+    private fun readM3u(source: File): List<LibraryTrack> {
+        val lines = source.readLines(Charsets.UTF_8)
+        if (lines.none { it.isNotBlank() }) return emptyList()
+        check(lines.first().startsWith("#EXTM3U")) {
+            "${source.name} is not an extended playlist and cannot be imported without network"
+        }
+        val tracks = mutableListOf<LibraryTrack>()
+        var length = 0
+        var title: String? = null
+        for (line in lines.drop(1)) {
+            val pending = title
+            if (line.startsWith("#EXTINF:") && pending == null) {
+                val body = line.removePrefix("#EXTINF:")
+                val comma = body.indexOf(',')
+                if (comma > 0) {
+                    length = body.substring(0, comma).trim().toIntOrNull() ?: 0
+                    title = body.substring(comma + 1).trim()
+                }
+            } else if (pending != null && line.isNotBlank() && !line.startsWith("#")) {
+                val id = VIDEO_ID.find(line)?.groupValues?.get(1)
+                if (id != null) tracks += LibraryTrack(id, pending, length.coerceAtLeast(0))
+                title = null
+            }
+        }
+        return tracks
+    }
 
     private fun readTracks(array: JSONArray): List<LibraryTrack> = List(array.length()) { index ->
         val item = array.getJSONObject(index)
