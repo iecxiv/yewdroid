@@ -57,7 +57,8 @@ private val ERROR = Color(0xFFE06C75)
 private val STARTUP_TABS = listOf(
     UiPrefs.TAB_SEARCH to R.string.client_tab_search,
     UiPrefs.TAB_PLAYLISTS to R.string.client_tab_playlists,
-    UiPrefs.TAB_HISTORY to R.string.client_tab_history
+    UiPrefs.TAB_HISTORY to R.string.client_tab_history,
+    "subscriptions" to R.string.ns_tab_subscriptions
 )
 
 /** Guidance points shown before the user picks a cookies file. */
@@ -123,7 +124,7 @@ private fun notificationSettings(ctx: Context) =
 private fun appDetails(ctx: Context) =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
 
-/** The YouTube cookies file the Python session hands to yt-dlp (yt_term.py looks for it by name). */
+/** The YouTube cookies file that yt-dlp reads (android_ytdlp.py looks for it by name). */
 private fun cookiesFile(ctx: Context) = File(ctx.filesDir, "cookies.txt")
 
 /** True when the text has at least one Netscape-format cookie line for YouTube or Google. */
