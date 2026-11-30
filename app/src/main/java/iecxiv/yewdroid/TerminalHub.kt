@@ -250,6 +250,12 @@ object TerminalHub {
         main.post { NativePlayback.onModeChanged() }
     }
 
+    /** Sets the repeat mode (0 = off, 1 = the list, 2 = the current track), e.g. from a car over Bluetooth. */
+    fun setRepeat(value: Int) {
+        repeat.value = value
+        main.post { NativePlayback.onModeChanged() }
+    }
+
     /**
      * Starts a track of the queue: sets what the screens show and gives the stream to the player. [startMs] is where
      * to begin (a track started again after a setting changed resumes there).
@@ -270,6 +276,7 @@ object TerminalHub {
                 playing.value = false
             } else {
                 val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist).build()
+                p.repeatMode = Player.REPEAT_MODE_OFF
                 p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), startMs)
                 p.prepare()
                 p.play()

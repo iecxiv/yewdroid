@@ -28,6 +28,25 @@ class NavPlayer(p: Player) : ForwardingPlayer(p) {
     override fun seekToNextMediaItem() { TerminalHub.control("next") }
     override fun seekToPrevious() { TerminalHub.control("prev") }
     override fun seekToPreviousMediaItem() { TerminalHub.control("prev") }
+
+    /**
+     * The repeat mode a controller (a car over Bluetooth, the lock screen) sees and sets is the app's own repeat
+     * (off, the list, the track). It is never given to the ExoPlayer, which holds one track at a time and would
+     * loop it by itself without the queue ever knowing.
+     */
+    override fun getRepeatMode(): Int = when (TerminalHub.repeat.value) {
+        1 -> Player.REPEAT_MODE_ALL
+        2 -> Player.REPEAT_MODE_ONE
+        else -> Player.REPEAT_MODE_OFF
+    }
+
+    override fun setRepeatMode(repeatMode: Int) {
+        TerminalHub.setRepeat(when (repeatMode) {
+            Player.REPEAT_MODE_ALL -> 1
+            Player.REPEAT_MODE_ONE -> 2
+            else -> 0
+        })
+    }
 }
 
 @UnstableApi
