@@ -70,6 +70,12 @@ def queue():
                       ensure_ascii=False)
 
 
+def show_video():
+    """True when the \"show video\" setting asks for video (the native queue reads it before each track)."""
+    from mps_youtube import config
+    return bool(config.SHOW_VIDEO.get)
+
+
 def jump(index):
     """Skip to track `index` of the current playback (the player advances by one after this)."""
     from mps_youtube import g

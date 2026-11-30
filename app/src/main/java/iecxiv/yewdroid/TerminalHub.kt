@@ -34,6 +34,9 @@ private const val PLAY_PENDING_MS = 45_000L
 /** Longest the suggestions wait for the tapped track to start before they are dropped (ms). */
 private const val RELATED_WAIT_MS = 90_000L
 
+/** Longest a native playback waits for the Python playback to stop before taking the player (ms). */
+private const val PYTHON_STOP_WAIT_MS = 3_000L
+
 /** Interface invoked by Python (yt_term.py). */
 interface TermSink {
     fun write(s: String)
@@ -132,6 +135,9 @@ object TerminalHub {
     @Volatile private var relatedToken = 0
     /** True when Android refused audio focus to a track that never started: it starts when the app is in front. */
     @Volatile private var resumeOnForeground = false
+    /** True while the queue is the Kotlin one (see [NativePlayback]) instead of the Python one. */
+    @Volatile var nativeActive = false
+        private set
     private var surface: SurfaceView? = null
     /** True while the video is shown in the mini player, where it does not keep the screen on. */
     private var miniVideo = false
@@ -142,6 +148,10 @@ object TerminalHub {
         override fun onPlaybackStateChanged(state: Int) {
             // "ended" (the track finished by itself) differs from "next" (the user skipped) for repeat-one.
             if (state == Player.STATE_ENDED && playing.value) {
+                if (nativeActive) {
+                    NativePlayback.onEnded()
+                    return
+                }
                 // The next track is looked up now; say so when there is one (or the list or track repeats).
                 val q = _queue.value
                 if (q.index + 1 < q.items.size || repeat.value != 0) showLoading()
@@ -174,8 +184,12 @@ object TerminalHub {
         override fun onPlayerError(error: PlaybackException) {
             onWrite("\n\u001b[31m[player] ${error.errorCodeName}\u001b[0m\n")
             if (playing.value) {
-                showLoading()
-                event("next")
+                if (nativeActive) {
+                    NativePlayback.onError()
+                } else {
+                    showLoading()
+                    event("next")
+                }
             }
         }
     }
@@ -489,6 +503,10 @@ object TerminalHub {
 
     /** Skips to track [index] of the current playback queue; the entry is marked at once. */
     fun jumpTo(index: Int) {
+        if (nativeActive) {
+            NativePlayback.jumpTo(index)
+            return
+        }
         if (index in _queue.value.items.indices) {
             pendingIndex.value = index
             showLoading()
@@ -528,15 +546,96 @@ object TerminalHub {
     }
 
     private fun pushMode(refresh: Boolean) {
+        if (nativeActive) {
+            main.post { NativePlayback.onModeChanged() }
+            return
+        }
         scope.launch {
             runCatching { py?.callAttr("set_play_mode", shuffle.value, repeat.value) }
             if (refresh) refreshQueue()
         }
     }
 
+    /**
+     * Waits (up to a few seconds) for the Python playback to stop, so a native one can take the player without
+     * the late stop of the first clearing it.
+     */
+    suspend fun stopOtherPlayback() {
+        if (!playing.value || nativeActive) return
+        event("stop")
+        var waited = 0L
+        while (playing.value && !nativeActive && waited < PYTHON_STOP_WAIT_MS) {
+            delay(100)
+            waited += 100
+        }
+    }
+
+    /** Starts a track of the native queue: the same state the Python playback sets, without its history. */
+    fun playNative(url: String, title: String, artist: String, video: Boolean) {
+        nativeActive = true
+        loadingPlay.value = false
+        tapPending = false
+        setPendingLine(null)
+        resumeOnForeground = false
+        resumeMs = 0L
+        resumeTitle = ""
+        nextVideo = video
+        nowPlaying.value = title
+        videoOn.value = video
+        positionMs.value = 0L
+        durationMs.value = 0L
+        // The history belongs to the Python session; a native track is not reported to it.
+        startReported = true
+        playing.value = true
+        main.post {
+            val p = exo
+            if (p == null) {
+                onWrite("\n\u001b[31m" + text(R.string.player_unavailable,
+                    fallback = "[player] playback service unavailable") + "\u001b[0m\n")
+                playing.value = false
+            } else {
+                val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist).build()
+                p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), 0L)
+                p.prepare()
+                p.play()
+            }
+            updateKeepScreenOn()
+        }
+    }
+
+    /** The queue shown in the players (the native queue publishes it here). */
+    fun setQueueState(state: QueueState) {
+        _queue.value = state
+        pendingIndex.value = null
+    }
+
+    /** The native queue ended or was stopped: nothing plays and nothing is pending any more. */
+    fun stopNative() {
+        nativeActive = false
+        loadingPlay.value = false
+        playing.value = false
+        nowPlaying.value = ""
+        videoOn.value = false
+        positionMs.value = 0L
+        durationMs.value = 0L
+        _queue.value = QueueState()
+        pendingIndex.value = null
+        main.post {
+            exo?.stop()
+            exo?.clearMediaItems()
+            updateKeepScreenOn()
+        }
+    }
+
     fun onVideo(on: Boolean) { nextVideo = on }
 
     fun onPlay(url: String, title: String, artist: String, thumb: String) {
+        // The Python playback takes the player over from the native queue, if that was playing.
+        if (nativeActive) {
+            nativeActive = false
+            NativePlayback.reset()
+            pushMode(refresh = false)
+        }
         // The video is in hand and starting: it is no longer a pending request.
         loadingPlay.value = false
         tapPending = false
@@ -577,6 +676,7 @@ object TerminalHub {
      * is still being resolved, so the "getting the video" notice and the tap memory stay as they are.
      */
     fun onReplaced() {
+        if (nativeActive) return
         main.post {
             exo?.stop()
             exo?.clearMediaItems()
@@ -585,6 +685,8 @@ object TerminalHub {
     }
 
     fun onStopPlayback() {
+        // A late stop of the Python playback must not end a native queue that took the player meanwhile.
+        if (nativeActive) return
         // Playback ended, or a play request failed before starting: nothing is pending any more.
         loadingPlay.value = false
         tapPending = false
@@ -625,6 +727,11 @@ object TerminalHub {
     }
 
     fun control(action: String) {
+        // Next, previous and stop belong to the native queue while it plays; the rest acts on the player.
+        if (nativeActive && (action == "next" || action == "prev" || action == "stop")) {
+            NativePlayback.control(action)
+            return
+        }
         when (action) {
             "toggle" -> main.post { exo?.let { it.playWhenReady = !it.playWhenReady } }
             "seekf" -> main.post { exo?.let { it.seekTo(it.currentPosition + 10_000) } }
