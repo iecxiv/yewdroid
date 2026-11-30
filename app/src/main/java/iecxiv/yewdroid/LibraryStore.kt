@@ -55,11 +55,10 @@ object LibraryStore {
         }
     }
 
-    /**
-     * Called on IO. Takes the saved playlists and the history the old yewtube session left as .m3u files (config/
-     * mps-youtube/playlists/*.m3u and play_history.m3u), read directly, with no Python. No files means a new, empty
-     * library. Throws on legacy data that cannot be read, or on a failed save, leaving ready false for a retry.
-     */
+    // Called on IO. Takes the saved playlists and the history the old yewtube session left as .m3u files
+    // (the .m3u files of config/mps-youtube/playlists, and config/mps-youtube/play_history.m3u), read directly,
+    // with no Python. No files means a new, empty library. Throws on legacy data that cannot be read, or on a
+    // failed save, leaving ready false for a retry.
     @Synchronized
     fun importFromLegacyFiles(filesDir: File) {
         if (_ready.value) return
@@ -159,11 +158,9 @@ object LibraryStore {
     private fun checkReady() = check(_ready.value) { "Library migration is pending" }
     private fun sortedByName(list: List<LibraryPlaylist>) = list.sortedBy { it.name.lowercase() }
 
-    /**
-     * An .m3u file as yewtube writes it: a #EXTM3U header and, per track, a #EXTINF:length,title line followed by
-     * the video's URL. Entries whose URL has no video id are skipped, as yewtube skips them. An empty file is an
-     * empty list; a file with content but no header (a plain URL list, which yewtube resolves online) is an error.
-     */
+    // An .m3u file as yewtube writes it: a #EXTM3U header and, per track, a #EXTINF:length,title line followed by
+    // the video's URL. Entries whose URL has no video id are skipped, as yewtube skips them. An empty file is an
+    // empty list; a file with content but no header (a plain URL list, which yewtube resolves online) is an error.
     private fun readM3u(source: File): List<LibraryTrack> {
         val lines = source.readLines(Charsets.UTF_8)
         if (lines.none { it.isNotBlank() }) return emptyList()
@@ -231,7 +228,7 @@ object LibraryStore {
         }
     }
 
-    /** Serialize under the same monitor and write current state, not a stale queued snapshot. */
+    // Serialize under the same monitor and write current state, not a stale queued snapshot.
     private fun persist() {
         scope.launch {
             synchronized(this@LibraryStore) {
