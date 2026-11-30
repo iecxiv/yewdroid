@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="databk_section">Copia de seguridad</string>
+    <string name="databk_desc">Guarda tus datos en un archivo o restáuralos desde uno. Nunca se incluyen las cookies, la lista de descargas ni los archivos descargados.</string>
+    <string name="databk_export">Exportar datos</string>
+    <string name="databk_import">Importar datos</string>
+    <string name="databk_export_title">Exportar datos</string>
+    <string name="databk_import_title">Importar datos</string>
+    <string name="databk_export_action">Exportar</string>
+    <string name="databk_import_action">Importar</string>
+    <string name="databk_import_note">La biblioteca y las suscripciones se añaden a lo que ya tienes. Los presets de codificación y los ajustes sustituyen a los actuales.</string>
+    <string name="databk_part_library">Biblioteca: listas, historial y suscripciones</string>
+    <string name="databk_part_presets">Presets de codificación y el seleccionado</string>
+    <string name="databk_part_settings">Ajustes y opciones de inicio</string>
+    <string name="databk_name_library">Biblioteca</string>
+    <string name="databk_name_presets">Presets de codificación</string>
+    <string name="databk_name_settings">Ajustes</string>
+    <string name="databk_exported">Datos exportados.</string>
+    <string name="databk_library_ok">Biblioteca combinada: %1$d listas, %2$d entradas de historial y %3$d suscripciones en el archivo.</string>
+    <string name="databk_presets_ok">Presets de codificación restaurados.</string>
+    <string name="databk_settings_ok">Ajustes restaurados (%1$d opciones).</string>
+    <string name="databk_settings_skipped">Ajustes restaurados (%1$d opciones); se omitieron %2$d porque esta versión no las acepta.</string>
+    <string name="databk_failed">%1$s: no se importó (%2$s)</string>
+    <string name="databk_bad_file">Este no es un archivo de copia de seguridad de yewdroid.</string>
+    <string name="databk_nothing">El archivo no contiene nada que se pueda importar.</string>
+    <string name="databk_not_ready">La biblioteca aún no está lista; inténtalo de nuevo en unos instantes.</string>
+    <string name="databk_unavailable">Los datos no están disponibles ahora mismo.</string>
+    <string name="databk_cannot_read">No se puede leer el archivo.</string>
+    <string name="databk_cannot_write">No se puede escribir el archivo.</string>
+</resources>

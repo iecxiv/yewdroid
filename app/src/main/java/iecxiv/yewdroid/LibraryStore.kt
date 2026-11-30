@@ -115,6 +115,17 @@ object LibraryStore {
         persist()
     }
 
+    /** Adds the tracks that are not in the history yet after the existing ones (an imported backup); keeps at most 500. */
+    @Synchronized
+    fun mergeHistory(tracks: List<LibraryTrack>) {
+        checkReady()
+        val known = _history.value.map { it.id }.toSet()
+        val added = tracks.filter { it.id.isNotEmpty() && it.id !in known }.distinctBy { it.id }
+        if (added.isEmpty()) return
+        _history.value = (_history.value + added).take(MAX_HISTORY)
+        persist()
+    }
+
     @Synchronized
     fun addToPlaylist(name: String, tracks: List<LibraryTrack>) {
         checkReady()

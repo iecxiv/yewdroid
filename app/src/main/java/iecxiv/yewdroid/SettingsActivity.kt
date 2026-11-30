@@ -353,6 +353,12 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
 
             ConfigSettings(resumes)
 
+            DataSettings {
+                startupTab = UiPrefs.defaultTab(ctx)
+                clearDownloads = UiPrefs.clearDownloadsOnClose(ctx)
+                changes++
+            }
+
             SettingsSection(stringResource(R.string.cookies_section)) {
                 Text(stringResource(R.string.cookies_desc), style = note)
                 Text(
