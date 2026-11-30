@@ -14,8 +14,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileFilter
 
- data class LibraryTrack(val id: String, val title: String, val lengthSec: Int = 0, val author: String = "")
- data class LibraryPlaylist(val name: String, val tracks: List<LibraryTrack>)
+/** [channelUrl] is the uploader's channel, when known, so the track's menu can open it (older entries have none). */
+data class LibraryTrack(val id: String, val title: String, val lengthSec: Int = 0, val author: String = "",
+    val channelUrl: String = "")
+data class LibraryPlaylist(val name: String, val tracks: List<LibraryTrack>)
 
 /** Library changes require a successful load or migration. Legacy files are never deleted. */
 object LibraryStore {
@@ -203,7 +205,8 @@ object LibraryStore {
         val item = array.getJSONObject(index)
         val id = item.getString("id")
         require(id.isNotBlank()) { "Invalid track identifier" }
-        LibraryTrack(id, item.getString("title"), item.optInt("length"), item.optString("author"))
+        LibraryTrack(id, item.getString("title"), item.optInt("length"), item.optString("author"),
+            item.optString("channel"))
     }
 
     private fun readPlaylists(root: JSONObject): List<LibraryPlaylist> {
@@ -218,6 +221,7 @@ object LibraryStore {
 
     private fun tracksJson(tracks: List<LibraryTrack>) = JSONArray(tracks.map {
         JSONObject().put("id", it.id).put("title", it.title).put("length", it.lengthSec).put("author", it.author)
+            .put("channel", it.channelUrl)
     })
 
     private fun encode(lists: List<LibraryPlaylist>, tracks: List<LibraryTrack>): String {
