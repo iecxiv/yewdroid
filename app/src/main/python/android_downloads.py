@@ -251,9 +251,11 @@ def _run(job):
     def on_stage(name, fraction):
         start, end = weights.get(name, (0.0, 1.0))
         with _lock:
+            changed = job.get("stage") != name
             job["stage"] = name
             job["percent"] = round(100.0 * (start + (end - start) * fraction), 1)
-        _push()
+        # A new stage is always published, so the notification never keeps showing the previous one.
+        _push(changed)
 
     tracker = Progress(on_stage)
     _trackers[job["id"]] = tracker

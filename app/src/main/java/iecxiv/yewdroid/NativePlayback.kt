@@ -45,6 +45,12 @@ object NativePlayback {
 
     fun control(action: String) { when (action) { "next" -> step(1); "prev" -> step(-1); "stop" -> stop() } }
     fun jumpTo(position: Int) { if (position in queue.indices) start(position) }
+
+    /** Starts the current track again, from [resumeMs], with the kind of stream the settings ask for now. */
+    fun restartCurrent(resumeMs: Long) {
+        if (index in queue.indices) start(index, resumeMs)
+    }
+
     fun onEnded() {
         when {
             TerminalHub.repeat.value == 2 -> start(index)
@@ -74,7 +80,7 @@ object NativePlayback {
         start(target)
     }
 
-    private fun start(position: Int) {
+    private fun start(position: Int, resumeMs: Long = 0L) {
         if (position !in queue.indices) { stop(); return }
         index = position
         val item = queue[position]
@@ -106,7 +112,7 @@ object NativePlayback {
                 return@launch
             }
             if (ticket != token) return@launch
-            if (position == 0 && NativeSettingsStore.flag("ALWAYS_REPEAT") == true && TerminalHub.repeat.value == 0) TerminalHub.cycleRepeat()
+            if (position == 0 && resumeMs == 0L && NativeSettingsStore.flag("ALWAYS_REPEAT") == true && TerminalHub.repeat.value == 0) TerminalHub.cycleRepeat()
             try {
                 TerminalHub.stopOtherPlayback()
                 val video = forced ?: (NativeSettingsStore.flag("SHOW_VIDEO") == true)
@@ -114,9 +120,10 @@ object NativePlayback {
                 if (ticket != token) return@launch
                 val title = stream.title.ifBlank { item.title }
                 val author = stream.author.ifBlank { item.author }
-                TerminalHub.playNative(stream.url, title, author, stream.hasVideo)
+                TerminalHub.playNative(stream.url, title, author, stream.hasVideo, resumeMs)
                 failures = 0
-                if (LibraryStore.ready.value && NativeSettingsStore.flag("HISTORY") == true) {
+                // Starting the same track again after a setting changed is not a new play: no new history entry.
+                if (resumeMs == 0L && LibraryStore.ready.value && NativeSettingsStore.flag("HISTORY") == true) {
                     runCatching { LibraryStore.record(LibraryTrack(item.id, title,
                         if (stream.lengthSec > 0) stream.lengthSec else item.lengthSec, author)) }
                         .onFailure { TerminalHub.onWrite("[history] ${it.message}") }

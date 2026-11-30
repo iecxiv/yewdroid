@@ -30,6 +30,7 @@ class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var foreground = false
     private var stopJob: Job? = null
+    private var trailing: Job? = null
     private var lastUpdate = 0L
     // Ids seen active during this run: only those get a "finished" notification, once.
     private val tracked = HashSet<Int>()
@@ -90,7 +91,17 @@ class DownloadService : Service() {
         stopJob?.cancel()
         stopJob = null
         val now = SystemClock.elapsedRealtime()
-        if (now - lastUpdate < UPDATE_INTERVAL_MS) return
+        if (now - lastUpdate < UPDATE_INTERVAL_MS) {
+            // Too soon: show the latest state when the interval ends, so a stage change is never lost.
+            if (trailing == null) {
+                trailing = scope.launch {
+                    delay(UPDATE_INTERVAL_MS)
+                    trailing = null
+                    render(DownloadHub.downloads.value.items)
+                }
+            }
+            return
+        }
         lastUpdate = now
         val current = active.firstOrNull { it.state == "running" } ?: active.first()
         notificationManager().notify(NOTIFICATION_ID, ongoing(current, active.size - 1))
@@ -141,7 +152,7 @@ class DownloadService : Service() {
     /** The ongoing notification; [item] is null until the first job shows up in the state. */
     private fun ongoing(item: DownloadItem?, waiting: Int): Notification {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_download)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -178,8 +189,7 @@ class DownloadService : Service() {
         }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(
-                if (item.state == "done") android.R.drawable.stat_sys_download_done
-                else android.R.drawable.stat_notify_error
+                if (item.state == "done") R.drawable.ic_stat_done else R.drawable.ic_stat_error
             )
             .setContentTitle(item.title)
             .setContentText(text)

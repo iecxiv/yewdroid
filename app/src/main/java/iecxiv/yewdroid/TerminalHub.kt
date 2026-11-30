@@ -116,6 +116,8 @@ object TerminalHub {
     /** Where to resume the track that is started again after the "show video" setting changed, and its title. */
     @Volatile private var resumeMs = 0L
     @Volatile private var resumeTitle = ""
+    /** The "show video" setting the last time it was looked at (null before the first look). */
+    @Volatile private var lastShowVideo: Boolean? = null
     /** When the play request made by a tap now pending was made (ms), to tell it from a later one. */
     @Volatile private var playPendingSince = 0L
     /** True from a tap on a result until its track starts. */
@@ -319,10 +321,20 @@ object TerminalHub {
     }
 
     /**
-     * When the "show video" setting changes (in Settings or with the set command) the track that is playing
-     * is started again with the other kind of stream, resuming where it was.
+     * When the "show video" setting changes (in Settings) the track that is playing is started again with the
+     * other kind of stream, resuming where it was.
      */
-    private fun applyVideoSetting() {
+    private suspend fun applyVideoSetting() {
+        val wanted = runCatching { NativeSettingsStore.flag("SHOW_VIDEO") }.getOrNull()
+        if (wanted != null) {
+            val previous = lastShowVideo
+            lastShowVideo = wanted
+            if (previous != null && previous != wanted && nativeActive && playing.value) {
+                val at = positionMs.value
+                showLoading()
+                withContext(Dispatchers.Main) { NativePlayback.restartCurrent(at) }
+            }
+        }
         val module = py ?: return
         val needed = runCatching { module.callAttr("sync_video_mode").toBoolean() }.getOrDefault(false)
         if (needed) {
@@ -507,8 +519,11 @@ object TerminalHub {
         }
     }
 
-    /** Starts a track of the native queue: the same state the Python playback sets, without its history. */
-    fun playNative(url: String, title: String, artist: String, video: Boolean) {
+    /**
+     * Starts a track of the native queue: the same state the Python playback sets, without its history.
+     * [startMs] is where to begin (a track started again after a setting changed resumes there).
+     */
+    fun playNative(url: String, title: String, artist: String, video: Boolean, startMs: Long = 0L) {
         nativeActive = true
         loadingPlay.value = false
         tapPending = false
@@ -519,7 +534,7 @@ object TerminalHub {
         nextVideo = video
         nowPlaying.value = title
         videoOn.value = video
-        positionMs.value = 0L
+        positionMs.value = startMs
         durationMs.value = 0L
         // The history belongs to the Python session; a native track is not reported to it.
         startReported = true
@@ -532,7 +547,7 @@ object TerminalHub {
                 playing.value = false
             } else {
                 val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist).build()
-                p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), 0L)
+                p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), startMs)
                 p.prepare()
                 p.play()
             }
