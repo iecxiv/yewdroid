@@ -142,13 +142,15 @@ object NativePlayback {
                 }
                 val stream = NewPipeClient.resolve(item.id, video)
                 if (ticket != token) return@launch
+                val title = stream.title.ifBlank { item.title }
                 TerminalHub.playNative(
                     stream.url,
-                    stream.title.ifBlank { item.title },
+                    title,
                     stream.author.ifBlank { item.author },
                     stream.hasVideo
                 )
                 failures = 0
+                recordHistory(item.id, title, if (stream.lengthSec > 0) stream.lengthSec else item.lengthSec)
                 if (relatedPending) {
                     relatedPending = false
                     val extra = stream.related.filter { candidate ->
@@ -165,6 +167,18 @@ object NativePlayback {
                     TerminalHub.onWrite("\n\u001b[31m[player] " + (error.message ?: error.javaClass.simpleName) + "\u001b[0m\n")
                     fail()
                 }
+            }
+        }
+    }
+
+    /**
+     * Adds the track to the yewtube history (when the history is on), the same one the History tab shows. It is
+     * recorded when the track is handed to the player, a moment before it sounds.
+     */
+    private fun recordHistory(id: String, title: String, lengthSec: Int) {
+        scope.launch(Dispatchers.Default) {
+            runCatching {
+                Python.getInstance().getModule("yt_client").callAttr("record_history", id, title, lengthSec)
             }
         }
     }

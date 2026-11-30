@@ -76,6 +76,22 @@ def show_video():
     return bool(config.SHOW_VIDEO.get)
 
 
+def record_history(ytid, title, length):
+    """Adds a track played by the native queue to the yewtube history, the way the Python playback does it
+    (a track played again moves to the newest position). Does nothing when the history is off.
+    True when it was recorded."""
+    try:
+        from mps_youtube import config
+        from mps_youtube.playlist import Video
+        term = sys.modules.get("yt_term")
+        if term is None or not config.HISTORY.get:
+            return False
+        term._record_history(Video(str(ytid), str(title), int(length or 0)))
+        return True
+    except Exception:
+        return False
+
+
 def add_to_playlist(name, items_json):
     """Adds videos ([{id, title, length}] as JSON) to a saved playlist, creating it when it does not exist.
     Videos already in it are skipped. True when the playlists were saved."""
