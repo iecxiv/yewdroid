@@ -1,5 +1,6 @@
 package iecxiv.yewdroid
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,7 @@ object NativePlayback {
     }
 
     fun onEnded() {
+        Log.w("YewQueue", "ended index=$index size=${queue.size} repeat=${TerminalHub.repeat.value}")
         when {
             TerminalHub.repeat.value == 2 -> start(index)
             index + 1 < queue.size -> start(index + 1)
@@ -83,6 +85,7 @@ object NativePlayback {
     private fun start(position: Int, resumeMs: Long = 0L) {
         if (position !in queue.indices) { stop(); return }
         index = position
+        Log.w("YewQueue", "start $position/${queue.size} repeat=${TerminalHub.repeat.value} resume=$resumeMs")
         val item = queue[position]
         val ticket = ++token
         job?.cancel()

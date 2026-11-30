@@ -158,6 +158,30 @@ private object NativeResults {
         error = null
     }
 
+    fun toRoot() {
+        generation++
+        val first = stack.firstOrNull()
+        stack.clear()
+        if (first != null) {
+            items = first.items
+            next = first.next
+            playlist = first.playlist
+            channel = first.channel
+            pendingChannel = first.pendingChannel
+            tab = first.tab
+            title = first.title
+        } else {
+            playlist = null
+            channel = null
+            pendingChannel = null
+            tab = 0
+            title = ""
+            clearView()
+        }
+        busy = false
+        error = null
+    }
+
     fun more() {
         if (!busy && next != null && error == null) request(true)
     }
@@ -384,7 +408,10 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                 UiPrefs.TAB_HISTORY to R.string.client_tab_history,
                 "subscriptions" to R.string.ns_tab_subscriptions,
                 "downloads" to R.string.dl_tab).forEach { (value, label) ->
-                TextButton(onClick = { tab = value; opened = null; focused = false; focus.clearFocus() },
+                TextButton(onClick = {
+                    if (value == UiPrefs.TAB_SEARCH && !NativeResults.atRoot) NativeResults.toRoot()
+                    tab = value; opened = null; focused = false; focus.clearFocus()
+                },
                     modifier = Modifier.weight(1f)) {
                     val active = downloads.items.count { it.active }
                     Text(if (value == "downloads" && active > 0) stringResource(R.string.dl_tab_active, active)
