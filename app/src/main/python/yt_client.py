@@ -76,6 +76,25 @@ def show_video():
     return bool(config.SHOW_VIDEO.get)
 
 
+def export_library():
+    """JSON with the saved playlists ({name: [{id, title, length, author}]}) and the history (oldest first) of the
+    yewtube session, for the app's own library (a one-off copy, see LibraryStore)."""
+    from mps_youtube import g
+
+    def tracks(playlist):
+        items = []
+        for song in list(getattr(playlist, "songs", None) or []):
+            meta = g.meta.get(song.ytid, {})
+            items.append({"id": _text(song.ytid), "title": _text(song.title), "length": int(song.length or 0),
+                          "author": _known(meta.get("uploaderName"))})
+        return items
+
+    playlists = {str(name): tracks(playlist) for name, playlist in g.userpl.items()}
+    history = g.userhist.get("history")
+    return json.dumps({"playlists": playlists, "history": tracks(history) if history else []},
+                      ensure_ascii=False)
+
+
 def record_history(ytid, title, length):
     """Adds a track played by the native queue to the yewtube history, the way the Python playback does it
     (a track played again moves to the newest position). Does nothing when the history is off.
