@@ -37,7 +37,7 @@ object DownloadHub {
             runCatching {
                 module().callAttr("configure", File(context.filesDir, "downloads.json").absolutePath, folder.absolutePath)
             }
-            if (ClientPrefs.clearDownloadsOnClose(context)) {
+            if (UiPrefs.clearDownloadsOnClose(context)) {
                 runCatching { module().callAttr("clear_finished") }
             }
         }
