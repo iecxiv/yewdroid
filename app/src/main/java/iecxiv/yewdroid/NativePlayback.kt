@@ -114,7 +114,6 @@ object NativePlayback {
             if (ticket != token) return@launch
             if (position == 0 && resumeMs == 0L && NativeSettingsStore.flag("ALWAYS_REPEAT") == true && TerminalHub.repeat.value == 0) TerminalHub.cycleRepeat()
             try {
-                TerminalHub.stopOtherPlayback()
                 val video = forced ?: (NativeSettingsStore.flag("SHOW_VIDEO") == true)
                 val stream = NewPipeClient.resolve(item.id, video)
                 if (ticket != token) return@launch
