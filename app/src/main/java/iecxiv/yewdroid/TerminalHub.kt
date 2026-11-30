@@ -280,40 +280,17 @@ object TerminalHub {
         if (playing.value) main.post { exo?.play() }
     }
 
+    /**
+     * Starts the player clock (position and duration, once a second). The yewtube session is no longer started:
+     * search, playback and downloads do not need it. [cols] and [rows] are kept only for the callers.
+     */
     @Synchronized
     fun ensureStarted(ctx: Context, cols: Int, rows: Int) {
-        sizes.trySend(cols to rows)
         if (started) return
         started = true
-        val dir = ctx.filesDir.absolutePath
-        val app = ctx.applicationContext
-        appContext = app
-        scope.launch {
-            val m = Python.getInstance().getModule("yt_term")
-            Python.getInstance().getModule("terminal_layout").callAttr("install", m)
-            val enabled = runCatching { TerminalPreferences.translateOutput(app).first() }.getOrDefault(false)
-            val choice = runCatching { TerminalPreferences.terminalLanguage(app).first() }.getOrDefault("system")
-            val available = runCatching {
-                val i18n = Python.getInstance().getModule("android_i18n")
-                i18n.callAttr("install", m)
-                i18n.callAttr("configure", tagFor(choice), enabled).toBoolean()
-            }.getOrDefault(false)
-            translationAvailable.value = available
-            translated.value = enabled && available
-            sessionStarted.value = true
-            py = m
-            runCatching { m.callAttr("set_background", background) }
-            runCatching { m.callAttr("set_play_mode", shuffle.value, repeat.value) }
-            val initial = sizes.tryReceive().getOrNull() ?: (cols to rows)
-            m.callAttr("start", sink, dir, initial.first, initial.second)
-            scope.launch { tick() }
-            for ((width, height) in sizes) {
-                runCatching { m.callAttr("resize", width, height) }.onFailure {
-                    onWrite("\n" + text(R.string.terminal_resize_failed, it.message.orEmpty(),
-                        fallback = "[terminal] Could not update the size: ${it.message.orEmpty()}") + "\n")
-                }
-            }
-        }
+        appContext = ctx.applicationContext
+        sessionStarted.value = true
+        scope.launch { tick() }
     }
 
     /** Kept for the callers; playback no longer depends on the view (see yt_term.py). */

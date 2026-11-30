@@ -151,7 +151,6 @@ chaquopy {
     defaultConfig {
         version = "3.13"
         pip {
-            install("yewtube")
             install("yt-dlp==2026.11.23")
             install("yt-dlp-ejs==0.8.0")
         }
