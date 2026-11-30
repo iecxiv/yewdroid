@@ -129,7 +129,7 @@ internal fun ConfigSettings(resumes: Int) {
                 if (option.kind == "bool") Switch(option.flag, onCheckedChange = { change(option.key, if (it) "1" else "0") })
             }
         }
-        Text("Formatos, resolución, orden y columnas: valores conservados; su aplicación al motor nuevo está pendiente.", color = Color.Gray)
+        Text("Orden: el valor se guarda, pero todavía no tiene efecto. El motor nuevo no puede ordenar las búsquedas de YouTube.", color = Color.Gray)
     }
     encoding?.let { current ->
         SettingsSection(stringResource(R.string.cfgui_encoding_section)) {
