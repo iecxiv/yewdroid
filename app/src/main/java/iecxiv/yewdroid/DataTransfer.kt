@@ -21,8 +21,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The parts of a backup the user can pick: [key] is the name in the file, [name] a short label, [label] the full one. */
-enum class BackupPart(val key: String, val name: Int, val label: Int) {
+/** The parts of a backup the user can pick: [key] is the name in the file, [shortName] a short label, [label] the full one. */
+enum class BackupPart(val key: String, val shortName: Int, val label: Int) {
     LIBRARY("library", R.string.databk_name_library, R.string.databk_part_library),
     PRESETS("presets", R.string.databk_name_presets, R.string.databk_part_presets),
     SETTINGS("settings", R.string.databk_name_settings, R.string.databk_part_settings)
@@ -90,7 +90,7 @@ object DataTransfer {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    lines.add(context.getString(R.string.databk_failed, context.getString(part.name),
+                    lines.add(context.getString(R.string.databk_failed, context.getString(part.shortName),
                         failure.message ?: failure.javaClass.simpleName))
                 }
             }
