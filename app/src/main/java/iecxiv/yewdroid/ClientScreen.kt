@@ -151,14 +151,20 @@ private fun Context.activityFinishing(): Boolean {
 }
 
 /**
- * yewtube selection for result n: "n-" plays n and queues the rest of the page, "n" plays only n.
+ * yewtube selection for result n: "n-" plays n and queues the rest of the list yewtube holds, "n" plays only n.
+ * With [end] (the number of the last row shown) the range is written out, "n-end", so the whole list is queued
+ * whatever the open-ended form does with pages.
  */
-private fun selection(n: Int, queueRest: Boolean) = if (queueRest) "$n-" else "$n"
+private fun selection(n: Int, queueRest: Boolean, end: Int? = null): String = when {
+    !queueRest -> "$n"
+    end != null && end > n -> "$n-$end"
+    else -> "$n-"
+}
 
 /** Menu actions before the downloads: label to the yewtube command for result number n. */
-private val PLAY_ACTIONS: List<Pair<Int, (Int, Boolean) -> String>> = listOf(
-    R.string.client_play_audio to { n, queueRest -> "${selection(n, queueRest)} -a" },
-    R.string.client_play_video to { n, queueRest -> "${selection(n, queueRest)} -w" }
+private val PLAY_ACTIONS: List<Pair<Int, (Int, Boolean, Int?) -> String>> = listOf(
+    R.string.client_play_audio to { n, queueRest, end -> "${selection(n, queueRest, end)} -a" },
+    R.string.client_play_video to { n, queueRest, end -> "${selection(n, queueRest, end)} -w" }
 )
 
 /** Menu actions after "Add to playlist". */
@@ -394,7 +400,9 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             if (section == Section.PLAYLISTS) {
                 OpenedPlaylistBar(openedPlaylist.orEmpty()) { openedPlaylist = null }
             }
-            if (queueMode != null) {
+            // The playback selector is not shown in the saved playlists: a tap there always plays the track and
+            // queues the rest of that playlist (see below).
+            if (queueMode != null && section != Section.PLAYLISTS) {
                 QueueModeRow(
                     mode = queueMode,
                     showSave = section == Section.SEARCH && state.mode == "normal" && shownItems.isNotEmpty(),
@@ -453,6 +461,9 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             } else {
                 val listName = if (section == Section.PLAYLISTS) openedPlaylist else null
                 val inHistory = section == Section.HISTORY
+                // In a saved playlist a tap plays the track and queues the whole rest of the playlist, written as
+                // an explicit range up to the last row shown; the chosen playback mode does not apply there.
+                val listEnd = if (listName != null) shownItems.lastOrNull()?.n else null
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                     items(shownItems, key = { "${it.n}-${it.id}" }) { item ->
                         // An entry of an opened playlist or of the history can be removed from it.
@@ -468,8 +479,9 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                         ResultRow(
                             item,
                             playlist = state.mode == "ytpl",
-                            queueRest = queueMode == null || queueMode == QueueMode.PAGE,
-                            related = queueMode == QueueMode.RELATED,
+                            queueRest = listName != null || queueMode == null || queueMode == QueueMode.PAGE,
+                            related = listName == null && queueMode == QueueMode.RELATED,
+                            queueEnd = listEnd,
                             marked = loadingPlay && pendingResult == item.n,
                             onAdd = { adding = it },
                             onDownload = { kind -> DownloadHub.loadFormats(item.id, item.title, kind) },
@@ -761,8 +773,9 @@ private fun SearchHistoryPanel(
 /**
  * One result of the list. [marked] is true for the result tapped while its video loads: the row gets the same
  * green as the playing entry of the queue, and its title turns green. [related] makes a tap play only that video
- * and queue the videos YouTube suggests after it. [onRemove], when given, adds a menu entry named
- * [removeLabel] (remove from the opened playlist, or from the history).
+ * and queue the videos YouTube suggests after it. [queueEnd], when given, is the number of the last row of the
+ * list: a tap then queues the range up to it. [onRemove], when given, adds a menu entry named [removeLabel]
+ * (remove from the opened playlist, or from the history).
  */
 @Composable
 private fun ResultRow(
@@ -770,6 +783,7 @@ private fun ResultRow(
     playlist: Boolean,
     queueRest: Boolean,
     related: Boolean = false,
+    queueEnd: Int? = null,
     marked: Boolean = false,
     onAdd: (Int) -> Unit,
     onDownload: (String) -> Unit,
@@ -795,13 +809,13 @@ private fun ResultRow(
         Modifier.fillMaxWidth()
             .background(if (marked) Color(0xFF1B241B) else Color.Transparent)
             .clickable {
-                // Playlists open; videos play (and queue the rest of the page or YouTube's suggestions, depending
+                // Playlists open; videos play (and queue the rest of the list or YouTube's suggestions, depending
                 // on the queue mode). Tapping the same video again while it loads is ignored; tapping another one
                 // replaces the pending request.
                 if (playlist) {
                     TerminalHub.runCommand(item.n.toString())
                 } else {
-                    play(selection(item.n, queueRest))
+                    play(selection(item.n, queueRest, queueEnd))
                 }
             }
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -839,7 +853,7 @@ private fun ResultRow(
                             text = { Text(stringResource(label)) },
                             onClick = {
                                 menu = false
-                                play(command(item.n, queueRest))
+                                play(command(item.n, queueRest, queueEnd))
                             }
                         )
                     }
