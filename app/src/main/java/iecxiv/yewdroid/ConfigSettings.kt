@@ -75,6 +75,7 @@ internal fun ConfigSettings(resumes: Int) {
     var encoding by remember { mutableStateOf<ConfigState?>(null) }
     var editing by remember { mutableStateOf<ConfigOption?>(null) }
     var keep by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     val fg = Color(0xFFDCDFE4)
     val accent = Color(0xFF98C379)
 
@@ -109,6 +110,20 @@ internal fun ConfigSettings(resumes: Int) {
             }
         }
     }
+    fun resetAll() {
+        scope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    val module = Python.getInstance().getModule("android_settings")
+                    module.callAttr("reset")
+                    module.callAttr("snapshot").toString()
+                }
+                if (NativeSettingsStore.replace(raw)) retry++ else error = NativeSettingsStore.error.value
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) { error = failure.message }
+        }
+    }
     SettingsSection(stringResource(R.string.cfgui_section)) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent)
         (error ?: storeError)?.let {
@@ -129,7 +144,8 @@ internal fun ConfigSettings(resumes: Int) {
                 if (option.kind == "bool") Switch(option.flag, onCheckedChange = { change(option.key, if (it) "1" else "0") })
             }
         }
-        Text("Orden: el valor se guarda, pero todavía no tiene efecto. El motor nuevo no puede ordenar las búsquedas de YouTube.", color = Color.Gray)
+        Text("Orden: ordena los resultados ya cargados. «date» es aproximado y «rating» no está disponible.", color = Color.Gray)
+        TextButton(onClick = { confirmReset = true }, enabled = options != null && client.ready) { Text("Restablecer ajustes") }
     }
     encoding?.let { current ->
         SettingsSection(stringResource(R.string.cfgui_encoding_section)) {
@@ -165,6 +181,11 @@ internal fun ConfigSettings(resumes: Int) {
             TextButton(onClick = { ctx.startActivity(Intent(ctx, EncoderEditorActivity::class.java)) }) { Text(stringResource(R.string.cfgui_edit_presets)) }
         }
     }
+    if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false },
+        title = { Text("Restablecer ajustes") },
+        text = { Text("Todos los ajustes de esta sección vuelven a sus valores por defecto, incluido el preset de codificación.") },
+        confirmButton = { TextButton(onClick = { confirmReset = false; resetAll() }) { Text("Restablecer") } },
+        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(stringResource(R.string.dialog_cancel)) } })
     editing?.let { option ->
         var columns by remember(option.key) { mutableStateOf(option.value.split(' ').filter { it.isNotEmpty() }.toSet()) }
         AlertDialog(onDismissRequest = { editing = null },

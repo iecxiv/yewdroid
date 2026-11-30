@@ -77,6 +77,24 @@ object NativeSettingsStore {
         }
     }
 
+    /** Replaces every option with a complete snapshot (used by the reset to defaults); validated and saved before publishing. */
+    suspend fun replace(raw: String): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            try {
+                val loaded = decode(raw)
+                write(checkNotNull(file) { "Settings are not loaded yet" }, loaded)
+                _options.value = loaded
+                _error.value = null
+                true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _error.value = failure.message ?: failure.javaClass.simpleName
+                false
+            }
+        }
+    }
+
     fun flag(key: String): Boolean? = _options.value?.firstOrNull { it.key == key && it.kind == "bool" }?.flag
     fun value(key: String): String? = _options.value?.firstOrNull { it.key == key }?.value
 

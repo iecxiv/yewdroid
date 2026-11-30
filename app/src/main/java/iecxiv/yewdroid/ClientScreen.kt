@@ -152,6 +152,10 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     val formats by DownloadHub.formats.collectAsState()
     val settings by NativeSettingsStore.options.collectAsState()
     val columns = resultColumns(settings)
+    val order = settings?.firstOrNull { it.key == "ORDER" }?.value
+    val searchItems = remember(NativeResults.items, NativeResults.playlist, order) {
+        if (NativeResults.playlist == null) sortResults(NativeResults.items, order) else NativeResults.items
+    }
     val modeFlow = remember(ctx.applicationContext) { FeaturePrefs.queueMode(ctx.applicationContext) }
     val savedMode by modeFlow.collectAsState(initial = QueueMode.PAGE)
     var pickedMode by remember { mutableStateOf<QueueMode?>(null) }
@@ -176,7 +180,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     val listState = rememberLazyListState()
     val localState = rememberLazyListState()
     val items = when {
-        searchTab -> NativeResults.items
+        searchTab -> searchItems
         localTab -> playlists.firstOrNull { it.name == opened }?.tracks.orEmpty().map { it.asItem() }
         historyTab -> history.map { it.asItem() }
         else -> emptyList()
