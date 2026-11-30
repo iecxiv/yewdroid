@@ -1,18 +1,16 @@
 package iecxiv.yewdroid
 
-import com.chaquo.python.Python
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Page
 
 enum class NativeMode { ONE, REST, RELATED }
 
-/** Main-thread native queue. Library failures must never skip a playable track. */
+/** Main-thread native queue. Settings/history failures are separate from stream failures. */
 object NativePlayback {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var queue: List<NpItem> = emptyList()
@@ -29,8 +27,7 @@ object NativePlayback {
     fun play(items: List<NpItem>, tapped: NpItem, mode: NativeMode, video: Boolean? = null,
         moreUrl: String? = null, morePage: Page? = null) {
         val videos = items.filter { !it.isPlaylist && it.id.isNotEmpty() }
-        val at = videos.indexOfFirst { it === tapped }.takeIf { it >= 0 }
-            ?: videos.indexOfFirst { it.id == tapped.id }
+        val at = videos.indexOfFirst { it === tapped }.takeIf { it >= 0 } ?: videos.indexOfFirst { it.id == tapped.id }
         if (at < 0) return
         tailJob?.cancel()
         val gen = ++generation
@@ -46,12 +43,8 @@ object NativePlayback {
         if (mode == NativeMode.REST && moreUrl != null && morePage != null) loadTail(moreUrl, morePage, gen)
     }
 
-    fun control(action: String) {
-        when (action) { "next" -> step(1); "prev" -> step(-1); "stop" -> stop() }
-    }
-
+    fun control(action: String) { when (action) { "next" -> step(1); "prev" -> step(-1); "stop" -> stop() } }
     fun jumpTo(position: Int) { if (position in queue.indices) start(position) }
-
     fun onEnded() {
         when {
             TerminalHub.repeat.value == 2 -> start(index)
@@ -60,28 +53,17 @@ object NativePlayback {
             else -> stop()
         }
     }
-
     fun onError() { fail() }
-
     fun onModeChanged() {
         if (queue.isEmpty()) return
         if (TerminalHub.shuffle.value) shuffleRest() else restoreOrder()
         publishQueue()
     }
-
     fun reset() {
-        job?.cancel()
-        tailJob?.cancel()
-        token++
-        generation++
-        queue = emptyList()
-        unshuffled = null
-        relatedPending = false
-        videoOverride = null
+        job?.cancel(); tailJob?.cancel(); token++; generation++
+        queue = emptyList(); unshuffled = null; relatedPending = false; videoOverride = null
     }
-
     private fun stop() { reset(); TerminalHub.stopNative() }
-
     private fun step(delta: Int) {
         if (queue.isEmpty()) return
         var target = (TerminalHub.pendingIndex.value ?: index) + delta
@@ -104,17 +86,37 @@ object NativePlayback {
         videoOverride = null
         job = scope.launch {
             try {
-                TerminalHub.stopOtherPlayback()
-                val video = forced ?: withContext(Dispatchers.Default) {
-                    runCatching { Python.getInstance().getModule("yt_client").callAttr("show_video").toBoolean() }.getOrDefault(false)
+                val ctx = DownloadHub.appContext
+                val configured = ctx != null && ensureNativeSettings(ctx)
+                if (!configured) {
+                    TerminalHub.onWrite("[settings] ${NativeSettingsStore.error.value ?: "Settings migration pending"}")
+                    if (ticket == token) stop()
+                    return@launch
                 }
+            } catch (cancelled: CancellationException) {
+                if (cancelled is kotlinx.coroutines.TimeoutCancellationException) {
+                    TerminalHub.onWrite("[settings] Migration timed out; retry playback")
+                    if (ticket == token) stop()
+                    return@launch
+                }
+                throw cancelled
+            } catch (failure: Exception) {
+                TerminalHub.onWrite("[settings] ${failure.message}")
+                if (ticket == token) stop()
+                return@launch
+            }
+            if (ticket != token) return@launch
+            if (position == 0 && NativeSettingsStore.flag("ALWAYS_REPEAT") == true && TerminalHub.repeat.value == 0) TerminalHub.cycleRepeat()
+            try {
+                TerminalHub.stopOtherPlayback()
+                val video = forced ?: (NativeSettingsStore.flag("SHOW_VIDEO") == true)
                 val stream = NewPipeClient.resolve(item.id, video)
                 if (ticket != token) return@launch
                 val title = stream.title.ifBlank { item.title }
                 val author = stream.author.ifBlank { item.author }
                 TerminalHub.playNative(stream.url, title, author, stream.hasVideo)
                 failures = 0
-                if (LibraryStore.ready.value) {
+                if (LibraryStore.ready.value && NativeSettingsStore.flag("HISTORY") == true) {
                     runCatching { LibraryStore.record(LibraryTrack(item.id, title,
                         if (stream.lengthSec > 0) stream.lengthSec else item.lengthSec, author)) }
                         .onFailure { TerminalHub.onWrite("[history] ${it.message}") }
@@ -124,14 +126,12 @@ object NativePlayback {
                     val extra = stream.related.filter { candidate ->
                         !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id }
                     }.distinctBy { it.id }
-                    queue = queue + extra
-                    unshuffled = unshuffled?.plus(extra)
+                    queue = queue + extra; unshuffled = unshuffled?.plus(extra)
                 }
                 publishQueue()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (ticket == token) { TerminalHub.onWrite("[player] ${error.message}"); fail() }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (ticket == token) { TerminalHub.onWrite("[player] ${failure.message}"); fail() }
             }
         }
     }
@@ -150,10 +150,9 @@ object NativePlayback {
                     page = more.next
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { TerminalHub.onWrite("[queue] ${error.message}") }
+            catch (failure: Exception) { TerminalHub.onWrite("[queue] ${failure.message}") }
         }
     }
-
     private fun fail() {
         failures++
         when {
@@ -163,21 +162,16 @@ object NativePlayback {
             else -> stop()
         }
     }
-
     private fun shuffleRest() {
         if (unshuffled != null || queue.size < 2) return
-        unshuffled = queue
-        queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
+        unshuffled = queue; queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
     }
-
     private fun restoreOrder() {
         val original = unshuffled ?: return
         unshuffled = null
         val id = queue.getOrNull(index)?.id
-        queue = original
-        index = original.indexOfFirst { it.id == id }.coerceAtLeast(0)
+        queue = original; index = original.indexOfFirst { it.id == id }.coerceAtLeast(0)
     }
-
     private fun publishQueue() {
         TerminalHub.setQueueState(QueueState(queue.map { QueueItem(it.id, it.title, it.lengthSec, it.author) }, index))
     }
