@@ -7,10 +7,14 @@ import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
@@ -23,11 +27,24 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.GZIPInputStream
 
+/**
+ * One result. A channel result is also flagged [isPlaylist] so it is never queued as a video; [isChannel]
+ * tells it apart (then [id] and [url] are the channel URL, [subscribers] and [count] its figures).
+ * [channelUrl] is the uploader of a video, to open or follow its channel.
+ */
 data class NpItem(val id: String, val title: String, val author: String = "", val lengthSec: Int = 0,
-    val views: Long = -1, val date: String = "", val isPlaylist: Boolean = false, val url: String = "", val count: Long = -1)
+    val views: Long = -1, val date: String = "", val isPlaylist: Boolean = false, val url: String = "", val count: Long = -1,
+    val isChannel: Boolean = false, val subscribers: Long = -1, val channelUrl: String = "")
 data class NpPage(val items: List<NpItem>, val next: Page?, val title: String = "")
 data class NpStream(val url: String, val title: String, val author: String, val lengthSec: Int,
     val hasVideo: Boolean, val related: List<NpItem>)
+
+/** A tab of a channel page: [filter] is its kind ("videos", "playlists"...), [handler] loads it. */
+data class NpTab(val filter: String, val handler: ListLinkHandler)
+data class NpChannel(val url: String, val name: String, val subscribers: Long, val tabs: List<NpTab>) {
+    /** The tab shown first: the videos one when there is one. */
+    val defaultTab: Int get() = tabs.indexOfFirst { it.filter == "videos" }.takeIf { it >= 0 } ?: 0
+}
 
 private object HttpDownloader : Downloader() {
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0"
@@ -63,16 +80,22 @@ object NewPipeClient {
         if (ready) return
         synchronized(this) { if (!ready) { NewPipe.init(HttpDownloader, Localization.DEFAULT); ready = true } }
     }
-    suspend fun search(query: String): NpPage = withContext(Dispatchers.IO) {
+
+    /** [filter] is "all" or one of the extractor's content filters (videos, channels, playlists, music_songs...). */
+    suspend fun search(query: String, filter: String = "all"): NpPage = withContext(Dispatchers.IO) {
         init()
-        val extractor = ServiceList.YouTube.getSearchExtractor(query)
+        val extractor = searchExtractor(query, filter)
         extractor.fetchPage()
         toPage(extractor.initialPage)
     }
-    suspend fun searchMore(query: String, next: Page): NpPage = withContext(Dispatchers.IO) {
+    suspend fun searchMore(query: String, next: Page, filter: String = "all"): NpPage = withContext(Dispatchers.IO) {
         init()
-        toPage(ServiceList.YouTube.getSearchExtractor(query).getPage(next))
+        toPage(searchExtractor(query, filter).getPage(next))
     }
+    private fun searchExtractor(query: String, filter: String) =
+        if (filter == "all") ServiceList.YouTube.getSearchExtractor(query)
+        else ServiceList.YouTube.getSearchExtractor(query, listOf(filter), "")
+
     suspend fun playlist(url: String): NpPage = withContext(Dispatchers.IO) {
         init()
         val info = PlaylistInfo.getInfo(ServiceList.YouTube, url)
@@ -81,6 +104,23 @@ object NewPipeClient {
     suspend fun playlistMore(url: String, next: Page): NpPage = withContext(Dispatchers.IO) {
         init()
         toPage(PlaylistInfo.getMoreItems(ServiceList.YouTube, url, next))
+    }
+
+    /** A channel and its tabs (videos, playlists...). */
+    suspend fun channel(url: String): NpChannel = withContext(Dispatchers.IO) {
+        init()
+        val info = ChannelInfo.getInfo(ServiceList.YouTube, url)
+        NpChannel(info.url.orEmpty(), info.name.orEmpty(), info.subscriberCount,
+            info.tabs.map { NpTab(it.contentFilters.firstOrNull().orEmpty(), it) })
+    }
+    suspend fun channelTab(tab: NpTab): NpPage = withContext(Dispatchers.IO) {
+        init()
+        val info = ChannelTabInfo.getInfo(ServiceList.YouTube, tab.handler)
+        NpPage(info.relatedItems.mapNotNull(::toItem), if (info.hasNextPage()) info.nextPage else null)
+    }
+    suspend fun channelTabMore(tab: NpTab, next: Page): NpPage = withContext(Dispatchers.IO) {
+        init()
+        toPage(ChannelTabInfo.getMoreItems(ServiceList.YouTube, tab.handler, next))
     }
 
     /**
@@ -150,9 +190,13 @@ object NewPipeClient {
         NpPage(page.items.mapNotNull(::toItem), if (page.hasNextPage()) page.nextPage else null)
     private fun toItem(item: InfoItem): NpItem? = when (item) {
         is StreamInfoItem -> NpItem(videoId(item.url), item.name.orEmpty(), item.uploaderName.orEmpty(),
-            item.duration.coerceAtLeast(0).toInt(), item.viewCount, item.textualUploadDate.orEmpty(), url = item.url.orEmpty())
+            item.duration.coerceAtLeast(0).toInt(), item.viewCount, item.textualUploadDate.orEmpty(), url = item.url.orEmpty(),
+            channelUrl = item.uploaderUrl.orEmpty())
         is PlaylistInfoItem -> NpItem(item.url.orEmpty(), item.name.orEmpty(), item.uploaderName.orEmpty(),
             isPlaylist = true, url = item.url.orEmpty(), count = item.streamCount)
+        is ChannelInfoItem -> NpItem(item.url.orEmpty(), item.name.orEmpty(),
+            isPlaylist = true, url = item.url.orEmpty(), count = item.streamCount,
+            isChannel = true, subscribers = item.subscriberCount)
         else -> null
     }
     private fun videoId(url: String?): String =

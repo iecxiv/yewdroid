@@ -7,16 +7,20 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -53,6 +57,10 @@ private val ACCENT = Color(0xFF98C379)
 private val MUTED = Color(0xFF7F848E)
 private val thumbnails = LruCache<String, ImageBitmap>(120)
 
+/** What the results area showed before opening a playlist or a channel, to go back to it. */
+private class Frame(val items: List<NpItem>, val next: Page?, val playlist: String?, val channel: NpChannel?,
+    val pendingChannel: String?, val tab: Int, val title: String)
+
 /** Process-scoped results and jobs survive rotation and fullscreen transitions. */
 private object NativeResults {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -60,40 +68,90 @@ private object NativeResults {
     var next by mutableStateOf<Page?>(null)
     var query by mutableStateOf("")
     var playlist by mutableStateOf<String?>(null)
+    var channel by mutableStateOf<NpChannel?>(null)
+    var pendingChannel by mutableStateOf<String?>(null)
+    var tab by mutableIntStateOf(0)
+    var filter by mutableStateOf("all")
     var title by mutableStateOf("")
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
-    private var kept: List<NpItem> = emptyList()
-    private var keptNext: Page? = null
+    private val stack = ArrayList<Frame>()
     private var generation = 0
+
+    /** True while showing search results (not inside a playlist or a channel). */
+    val atRoot: Boolean get() = playlist == null && channel == null && pendingChannel == null
+
+    private fun push() {
+        stack.add(Frame(items, next, playlist, channel, pendingChannel, tab, title))
+    }
+
+    private fun clearView() {
+        items = emptyList()
+        next = null
+    }
 
     fun search(text: String) {
         query = text
+        stack.clear()
         playlist = null
+        channel = null
+        pendingChannel = null
+        tab = 0
         title = ""
-        kept = emptyList()
-        keptNext = null
-        items = emptyList()
-        next = null
+        clearView()
         request(false)
     }
 
     fun open(item: NpItem) {
-        kept = items
-        keptNext = next
-        playlist = item.url
-        title = item.title
-        items = emptyList()
-        next = null
+        if (item.isChannel) {
+            openChannel(item.url, item.title)
+        } else {
+            push()
+            playlist = item.url
+            channel = null
+            pendingChannel = null
+            title = item.title
+            clearView()
+            request(false)
+        }
+    }
+
+    fun openChannel(url: String, name: String) {
+        push()
+        playlist = null
+        channel = null
+        pendingChannel = url
+        tab = 0
+        title = name
+        clearView()
+        request(false)
+    }
+
+    fun selectTab(index: Int) {
+        if (channel == null || index == tab) return
+        tab = index
+        clearView()
         request(false)
     }
 
     fun back() {
         generation++
-        playlist = null
-        title = ""
-        items = kept
-        next = keptNext
+        val frame = stack.removeLastOrNull()
+        if (frame != null) {
+            items = frame.items
+            next = frame.next
+            playlist = frame.playlist
+            channel = frame.channel
+            pendingChannel = frame.pendingChannel
+            tab = frame.tab
+            title = frame.title
+        } else {
+            playlist = null
+            channel = null
+            pendingChannel = null
+            title = ""
+            clearView()
+        }
         busy = false
         error = null
     }
@@ -109,15 +167,35 @@ private object NativeResults {
         val url = playlist
         val text = query
         val page = next
+        val known = channel
+        val pending = pendingChannel
+        val tabIndex = tab
+        val activeFilter = filter
         busy = true
         error = null
         scope.launch {
             try {
+                val current = known ?: pending?.let { NewPipeClient.channel(it) }
+                if (current != null && known == null && ticket == generation) {
+                    channel = current
+                    pendingChannel = null
+                    title = current.name
+                    tab = current.defaultTab
+                }
+                val index = if (known == null && current != null) current.defaultTab else tabIndex
                 val result = when {
                     url != null && more && page != null -> NewPipeClient.playlistMore(url, page)
                     url != null -> NewPipeClient.playlist(url)
-                    more && page != null -> NewPipeClient.searchMore(text, page)
-                    else -> NewPipeClient.search(text)
+                    current != null -> {
+                        val selected = current.tabs.getOrNull(index)
+                        when {
+                            selected == null -> NpPage(emptyList(), null)
+                            more && page != null -> NewPipeClient.channelTabMore(selected, page)
+                            else -> NewPipeClient.channelTab(selected)
+                        }
+                    }
+                    more && page != null -> NewPipeClient.searchMore(text, page, activeFilter)
+                    else -> NewPipeClient.search(text, activeFilter)
                 }
                 if (ticket == generation) {
                     items = if (more) (items + result.items).distinctBy { it.id } else result.items
@@ -139,9 +217,59 @@ private fun LibraryTrack.asItem() = NpItem(id, title, author, lengthSec)
 private fun NpItem.asTrack() = LibraryTrack(id, title, lengthSec, author)
 
 @Composable
+private fun channelTabLabel(filter: String): String = when (filter) {
+    "videos" -> stringResource(R.string.ns_filter_videos)
+    "playlists" -> stringResource(R.string.ns_filter_playlists)
+    "channels" -> stringResource(R.string.ns_filter_channels)
+    "albums" -> stringResource(R.string.ns_filter_albums)
+    "tracks" -> stringResource(R.string.ns_filter_songs)
+    "shorts" -> stringResource(R.string.ns_channel_shorts)
+    "livestreams" -> stringResource(R.string.ns_channel_live)
+    else -> filter
+}
+
+@Composable
+private fun FilterHeader(text: String) {
+    Text(text, color = MUTED, fontSize = 14.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+}
+
+@Composable
+private fun FilterRow(value: String, label: Int, current: String, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onPick(value) }.padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(label), modifier = Modifier.weight(1f))
+        RadioButton(current == value, onClick = null)
+    }
+}
+
+/** The search filters: YouTube (all, videos, channels, playlists) and YouTube Music (songs, videos, albums, playlists). */
+@Composable
+private fun SearchFilterDialog(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss,
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                FilterHeader("YouTube")
+                FilterRow("all", R.string.ns_filter_all, current, onPick)
+                FilterRow("videos", R.string.ns_filter_videos, current, onPick)
+                FilterRow("channels", R.string.ns_filter_channels, current, onPick)
+                FilterRow("playlists", R.string.ns_filter_playlists, current, onPick)
+                FilterHeader("YouTube Music")
+                FilterRow("music_songs", R.string.ns_filter_songs, current, onPick)
+                FilterRow("music_videos", R.string.ns_filter_videos, current, onPick)
+                FilterRow("music_albums", R.string.ns_filter_albums, current, onPick)
+                FilterRow("music_playlists", R.string.ns_filter_playlists, current, onPick)
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) } })
+}
+
+@Composable
 fun ClientScreen(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val ready by LibraryStore.ready.collectAsState()
     val migration by LibraryMigration.state.collectAsState()
     val storeError by LibraryStore.error.collectAsState()
@@ -151,10 +279,13 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     val downloads by DownloadHub.downloads.collectAsState()
     val formats by DownloadHub.formats.collectAsState()
     val settings by NativeSettingsStore.options.collectAsState()
+    val subs by SubscriptionStore.items.collectAsState()
+    val subsError by SubscriptionStore.error.collectAsState()
     val columns = resultColumns(settings)
     val order = settings?.firstOrNull { it.key == "ORDER" }?.value
-    val searchItems = remember(NativeResults.items, NativeResults.playlist, order) {
-        if (NativeResults.playlist == null) sortResults(NativeResults.items, order) else NativeResults.items
+    val atRoot = NativeResults.atRoot
+    val searchItems = remember(NativeResults.items, atRoot, order) {
+        if (atRoot) sortResults(NativeResults.items, order) else NativeResults.items
     }
     val modeFlow = remember(ctx.applicationContext) { FeaturePrefs.queueMode(ctx.applicationContext) }
     val savedMode by modeFlow.collectAsState(initial = QueueMode.PAGE)
@@ -173,6 +304,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     var rename by remember { mutableStateOf<LibraryPlaylist?>(null) }
     var delete by remember { mutableStateOf<LibraryPlaylist?>(null) }
     var clear by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
     var uiError by remember { mutableStateOf<String?>(null) }
     val searchTab = tab == UiPrefs.TAB_SEARCH
     val localTab = tab == UiPrefs.TAB_PLAYLISTS
@@ -185,7 +317,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         historyTab -> history.map { it.asItem() }
         else -> emptyList()
     }
-    val inPlaylist = localTab || (searchTab && NativeResults.playlist != null)
+    val inPlaylist = localTab || (searchTab && !atRoot)
     val nativeMode = if (inPlaylist) NativeMode.REST else when (mode) {
         QueueMode.NONE -> NativeMode.ONE
         QueueMode.RELATED -> NativeMode.RELATED
@@ -213,9 +345,23 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             NativeResults.search(value)
         }
     }
+    fun isSubscribed(url: String): Boolean {
+        val key = SubscriptionStore.keyOf(url)
+        return key.isNotEmpty() && subs?.any { it.key == key } == true
+    }
+    fun toggleSubscription(url: String, name: String) {
+        if (url.isBlank()) return
+        scope.launch {
+            if (isSubscribed(url)) SubscriptionStore.remove(SubscriptionStore.keyOf(url))
+            else SubscriptionStore.add(url, name)
+        }
+    }
     LaunchedEffect(Unit) {
         TerminalHub.ensureStarted(ctx.applicationContext, 100, 24)
         LibraryMigration.start(ctx.applicationContext)
+    }
+    LaunchedEffect(Unit) {
+        SubscriptionStore.load(ctx.applicationContext)
     }
     LaunchedEffect(Unit) {
         try { ensureNativeSettings(ctx.applicationContext) }
@@ -234,6 +380,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             listOf(UiPrefs.TAB_SEARCH to R.string.client_tab_search,
                 UiPrefs.TAB_PLAYLISTS to R.string.client_tab_playlists,
                 UiPrefs.TAB_HISTORY to R.string.client_tab_history,
+                "subscriptions" to R.string.ns_tab_subscriptions,
                 "downloads" to R.string.dl_tab).forEach { (value, label) ->
                 TextButton(onClick = { tab = value; opened = null; focused = false; focus.clearFocus() },
                     modifier = Modifier.weight(1f)) {
@@ -251,11 +398,19 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                 Text("Reintentar")
             }
         }
-        (uiError ?: if (ready) storeError else null)?.let { Text(it, color = Color(0xFFE06C75)) }
+        (uiError ?: (if (ready) storeError else null) ?: subsError.takeIf { tab != "subscriptions" })?.let {
+            Text(it, color = Color(0xFFE06C75))
+        }
         if (tab == "downloads") {
             DownloadsScreen(Modifier.weight(1f).fillMaxWidth())
+        } else if (tab == "subscriptions") {
+            SubscriptionsScreen(onOpen = { sub ->
+                tab = UiPrefs.TAB_SEARCH
+                opened = null
+                NativeResults.openChannel(sub.url, sub.name)
+            }, modifier = Modifier.weight(1f).fillMaxWidth())
         } else {
-            if (searchTab && NativeResults.playlist == null) {
+            if (searchTab && atRoot) {
                 Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(query, { query = it },
                         modifier = Modifier.weight(1f).onFocusChanged { focused = it.hasFocus }.padding(10.dp),
@@ -263,6 +418,10 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                         textStyle = androidx.compose.ui.text.TextStyle(color = FG, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { search(query) }))
+                    IconButton(onClick = { showFilters = true }) {
+                        Icon(Icons.Filled.FilterList, stringResource(R.string.ns_filter_button),
+                            tint = if (NativeResults.filter == "all") FG else ACCENT)
+                    }
                     IconButton(onClick = { search(query) }) { Icon(Icons.Filled.Search, stringResource(R.string.client_search), tint = FG) }
                     TextButton(onClick = { query = "" }) { Text("×") }
                 }
@@ -272,7 +431,22 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                 IconButton(onClick = { if (searchTab) NativeResults.back() else opened = null }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.pledit_back), tint = FG)
                 }
-                Text(heading, color = ACCENT, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(heading, color = ACCENT, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (searchTab) NativeResults.channel?.let { channel ->
+                    TextButton(onClick = { toggleSubscription(channel.url, channel.name) }, enabled = subs != null) {
+                        Text(stringResource(if (isSubscribed(channel.url)) R.string.ns_unsubscribe else R.string.ns_subscribe))
+                    }
+                }
+            }
+            if (searchTab) NativeResults.channel?.takeIf { it.tabs.size > 1 }?.let { channel ->
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    channel.tabs.forEachIndexed { index, channelTab ->
+                        TextButton(onClick = { NativeResults.selectTab(index) }) {
+                            Text(channelTabLabel(channelTab.filter), fontSize = 12.sp,
+                                color = if (index == NativeResults.tab) ACCENT else MUTED)
+                        }
+                    }
+                }
             }
             if (!inPlaylist) QueueModeRow(mode, searchTab && ready && items.any { !it.isPlaylist },
                 onPick = { pickedMode = it; FeaturePrefs.saveQueueMode(ctx, it) }, onSave = { save = true })
@@ -284,7 +458,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                 TextButton(onClick = { NativeResults.retry() }) { Text("Reintentar") }
             }
             val suggestions = searches.filter { query.isBlank() || it.contains(query, true) }
-            if (searchTab && NativeResults.playlist == null && focused && suggestions.isNotEmpty()) {
+            if (searchTab && atRoot && focused && suggestions.isNotEmpty()) {
                 TextButton(onClick = { TerminalPreferences.clearSearches(ctx) }) { Text(stringResource(R.string.client_history_clear)) }
                 LazyColumn(Modifier.weight(1f)) {
                     items(suggestions, key = { it }) { value ->
@@ -324,7 +498,12 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (searchTab) listState else localState) {
                     itemsIndexed(items, key = { index, item -> "$index-${item.id}" }) { _, item ->
+                        val channelOfItem = if (item.isChannel) item.url else item.channelUrl
                         NativeResultRow(item, loading && tapped == item.id, ready, columns,
+                            subscribed = isSubscribed(channelOfItem),
+                            onSubscribe = if (channelOfItem.isNotBlank()) ({ toggleSubscription(channelOfItem, item.title.takeIf { item.isChannel } ?: item.author) }) else null,
+                            onChannel = if (!item.isPlaylist && item.channelUrl.isNotBlank() && NativeResults.channel == null)
+                                ({ NativeResults.openChannel(item.channelUrl, item.author) }) else null,
                             onPlay = { play(item, it) }, onAdd = { add = item },
                             onDownload = { DownloadHub.loadFormats(item.id, item.title, it) },
                             onRemove = if (historyTab) ({ edit { LibraryStore.removeFromHistory(item.id) } })
@@ -338,6 +517,14 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             }
         }
     }
+    if (showFilters) SearchFilterDialog(NativeResults.filter,
+        onPick = { value ->
+            showFilters = false
+            val changed = value != NativeResults.filter
+            NativeResults.filter = value
+            if (changed && NativeResults.atRoot && NativeResults.query.isNotBlank()) NativeResults.search(NativeResults.query)
+        },
+        onDismiss = { showFilters = false })
     if (save && ready) NameDialog(stringResource(R.string.playlist_save_title), stringResource(R.string.playlist_save_confirm),
         onConfirm = { name -> edit { LibraryStore.addToPlaylist(name, items.filter { !it.isPlaylist }.map { it.asTrack() }) }; save = false },
         onDismiss = { save = false })
@@ -367,6 +554,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
 
 @Composable
 private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean, columns: Set<String>?,
+    subscribed: Boolean, onSubscribe: (() -> Unit)?, onChannel: (() -> Unit)?,
     onPlay: (Boolean?) -> Unit, onAdd: () -> Unit, onDownload: (String) -> Unit,
     onRemove: (() -> Unit)?, removeLabel: Int) {
     val ctx = LocalContext.current
@@ -383,14 +571,27 @@ private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean
         }
         Column(Modifier.weight(1f)) {
             Text(item.title, color = if (marked) ACCENT else FG, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val detail = listOfNotNull(
-                item.author.takeIf { columns == null || "user" in columns },
-                if (item.isPlaylist && item.count >= 0) item.count.toString() else null,
-                if (!item.isPlaylist && item.views >= 0 && (columns == null || "views" in columns)) item.views.toString() else null,
-                item.date.takeIf { columns == null || "date" in columns },
-                item.id.takeIf { !item.isPlaylist && columns != null && "ytid" in columns }
-            ).filter { it.isNotBlank() }.joinToString(" · ")
+            val detail = if (item.isChannel) {
+                listOfNotNull(
+                    if (item.subscribers >= 0) stringResource(R.string.ns_subscribers,
+                        java.text.NumberFormat.getIntegerInstance().format(item.subscribers)) else null,
+                    if (item.count >= 0) stringResource(R.string.client_playlist_count, item.count.toString()) else null
+                ).joinToString(" · ")
+            } else {
+                listOfNotNull(
+                    item.author.takeIf { columns == null || "user" in columns },
+                    if (item.isPlaylist && item.count >= 0) item.count.toString() else null,
+                    if (!item.isPlaylist && item.views >= 0 && (columns == null || "views" in columns)) item.views.toString() else null,
+                    item.date.takeIf { columns == null || "date" in columns },
+                    item.id.takeIf { !item.isPlaylist && columns != null && "ytid" in columns }
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+            }
             if (detail.isNotEmpty()) Text(detail, color = MUTED, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (item.isChannel && onSubscribe != null) {
+            TextButton(onClick = onSubscribe) {
+                Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe), fontSize = 12.sp)
+            }
         }
         if (!item.isPlaylist) Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.client_more_options), tint = FG) }
@@ -401,6 +602,10 @@ private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean
                 DropdownMenuItem(text = { Text(stringResource(R.string.client_download_video)) }, onClick = { menu = false; onDownload("video") })
                 DropdownMenuItem(text = { Text(stringResource(R.string.client_add)) }, enabled = libraryReady, onClick = { menu = false; onAdd() })
                 if (onRemove != null) DropdownMenuItem(text = { Text(stringResource(removeLabel)) }, enabled = libraryReady, onClick = { menu = false; onRemove() })
+                if (onChannel != null) DropdownMenuItem(text = { Text(stringResource(R.string.client_more_from)) }, onClick = { menu = false; onChannel() })
+                if (onSubscribe != null) DropdownMenuItem(
+                    text = { Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe)) },
+                    onClick = { menu = false; onSubscribe() })
                 DropdownMenuItem(text = { Text(stringResource(R.string.client_share)) }, onClick = {
                     menu = false
                     runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")

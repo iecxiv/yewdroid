@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ns_filter_button">Filtro de búsqueda</string>
+    <string name="ns_filter_all">Todo</string>
+    <string name="ns_filter_videos">Vídeos</string>
+    <string name="ns_filter_channels">Canales</string>
+    <string name="ns_filter_playlists">Listas de reproducción</string>
+    <string name="ns_filter_songs">Canciones</string>
+    <string name="ns_filter_albums">Álbumes</string>
+    <string name="ns_tab_subscriptions">Canales</string>
+    <string name="ns_subs_empty">Aún no sigues ningún canal. Abre un canal y pulsa Suscribirse.</string>
+    <string name="ns_subscribe">Suscribirse</string>
+    <string name="ns_unsubscribe">Cancelar suscripción</string>
+    <string name="ns_subscribers">%1$s suscriptores</string>
+    <string name="ns_channel_shorts">Shorts</string>
+    <string name="ns_channel_live">Directos</string>
+</resources>
