@@ -17,10 +17,8 @@ import androidx.compose.ui.unit.dp
 import com.chaquo.python.Python
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,14 +41,8 @@ fun parseConfigState(raw: String): ConfigState {
     }, root.optInt("encoder"), root.optBoolean("ffmpeg"))
 }
 
-/** Legacy session is used only for the first options export; native file reads do not require it. */
-suspend fun ensureNativeSettings(context: Context): Boolean = NativeSettingsStore.initialize(context) {
-    TerminalHub.ensureStarted(context.applicationContext, 100, 24)
-    withTimeout(60_000L) { TerminalHub.client.first { it.ready } }
-    withContext(Dispatchers.IO) {
-        Python.getInstance().getModule("android_settings").callAttr("snapshot").toString()
-    }
-}
+/** Loads the app's options from its own storage; no Python session is needed. */
+suspend fun ensureNativeSettings(context: Context): Boolean = NativeSettingsStore.initialize(context)
 
 private val LABELS = mapOf(
     "AUDIO_FORMAT" to (R.string.cfgui_audio_format to R.string.cfgui_audio_format_desc),
@@ -86,8 +78,7 @@ internal fun ConfigSettings(resumes: Int) {
         try {
             if (!ensureNativeSettings(ctx.applicationContext)) error = NativeSettingsStore.error.value
         } catch (cancelled: CancellationException) {
-            if (cancelled is kotlinx.coroutines.TimeoutCancellationException) error = "No se pudo importar. Reintenta."
-            else throw cancelled
+            throw cancelled
         } catch (failure: Exception) { error = failure.message }
         finally { busy = false }
     }
@@ -114,12 +105,15 @@ internal fun ConfigSettings(resumes: Int) {
     fun resetAll() {
         scope.launch {
             try {
-                val raw = withContext(Dispatchers.IO) {
-                    val module = Python.getInstance().getModule("android_settings")
-                    module.callAttr("reset")
-                    module.callAttr("snapshot").toString()
+                if (!NativeSettingsStore.resetToDefaults()) {
+                    error = NativeSettingsStore.error.value
+                    return@launch
                 }
-                if (NativeSettingsStore.replace(raw)) retry++ else error = NativeSettingsStore.error.value
+                // The encoding preset still lives with the download engine: it is reset too when that is ready.
+                if (client.ready) withContext(Dispatchers.IO) {
+                    Python.getInstance().getModule("android_settings").callAttr("reset")
+                }
+                retry++
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) { error = failure.message }
@@ -156,7 +150,7 @@ internal fun ConfigSettings(resumes: Int) {
             }
         }
         Text("Orden: ordena los resultados ya cargados. «date» es aproximado y «rating» no está disponible.", color = Color.Gray)
-        TextButton(onClick = { confirmReset = true }, enabled = options != null && client.ready) { Text("Restablecer ajustes") }
+        TextButton(onClick = { confirmReset = true }, enabled = options != null) { Text("Restablecer ajustes") }
     }
     encoding?.let { current ->
         SettingsSection(stringResource(R.string.cfgui_encoding_section)) {
