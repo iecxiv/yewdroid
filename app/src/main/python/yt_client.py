@@ -76,6 +76,29 @@ def show_video():
     return bool(config.SHOW_VIDEO.get)
 
 
+def add_to_playlist(name, items_json):
+    """Adds videos ([{id, title, length}] as JSON) to a saved playlist, creating it when it does not exist.
+    Videos already in it are skipped. True when the playlists were saved."""
+    try:
+        from mps_youtube import g, playlists
+        from mps_youtube.playlist import Playlist, Video
+        entries = json.loads(items_json)
+        name = str(name)
+        if name not in g.userpl:
+            g.userpl[name] = Playlist(name)
+        songs = g.userpl[name].songs
+        known = {song.ytid for song in songs}
+        for entry in entries:
+            ytid = str(entry.get("id", ""))
+            if ytid and ytid not in known:
+                songs.append(Video(ytid, str(entry.get("title", "")), int(entry.get("length") or 0)))
+                known.add(ytid)
+        playlists.save()
+        return True
+    except Exception:
+        return False
+
+
 def jump(index):
     """Skip to track `index` of the current playback (the player advances by one after this)."""
     from mps_youtube import g

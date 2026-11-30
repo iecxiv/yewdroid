@@ -28,10 +28,15 @@ object NativePlayback {
     private var token = 0
     private var failures = 0
     private var relatedPending = false
+    // Video or audio forced for the first track only (null: follow the "show video" setting).
+    private var videoOverride: Boolean? = null
     private var job: Job? = null
 
-    /** Plays [tapped], which must be one of [items], and queues what [mode] says. */
-    fun play(items: List<NpItem>, tapped: NpItem, mode: NativeMode) {
+    /**
+     * Plays [tapped], which must be one of [items], and queues what [mode] says. [video] forces video (true) or
+     * audio only (false) for that first track; null follows the "show video" setting.
+     */
+    fun play(items: List<NpItem>, tapped: NpItem, mode: NativeMode, video: Boolean? = null) {
         val videos = items.filter { !it.isPlaylist && it.id.isNotEmpty() }
         val at = videos.indexOfFirst { it.id == tapped.id }
         if (at < 0) return
@@ -40,6 +45,7 @@ object NativePlayback {
         index = 0
         failures = 0
         relatedPending = mode == NativeMode.RELATED
+        videoOverride = video
         if (TerminalHub.shuffle.value) shuffleRest()
         publishQueue()
         start(0)
@@ -93,6 +99,7 @@ object NativePlayback {
         queue = emptyList()
         unshuffled = null
         relatedPending = false
+        videoOverride = null
     }
 
     private fun stop() {
@@ -122,10 +129,13 @@ object NativePlayback {
         job?.cancel()
         TerminalHub.loadingPlay.value = true
         TerminalHub.pendingIndex.value = position
+        // A forced choice counts once, for the track that was tapped.
+        val forced = videoOverride
+        videoOverride = null
         job = scope.launch {
             try {
                 TerminalHub.stopOtherPlayback()
-                val video = withContext(Dispatchers.Default) {
+                val video = forced ?: withContext(Dispatchers.Default) {
                     runCatching {
                         Python.getInstance().getModule("yt_client").callAttr("show_video").toBoolean()
                     }.getOrDefault(false)

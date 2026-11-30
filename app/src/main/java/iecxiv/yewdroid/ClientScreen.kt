@@ -3,7 +3,9 @@ package iecxiv.yewdroid
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -12,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -53,11 +56,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chaquo.python.Python
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.Page
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -71,6 +77,9 @@ private const val CLIENT_ROWS = 24
 
 /** Longest the old list stays hidden while waiting for the new one (ms). */
 private const val STALE_TIMEOUT_MS = 8000L
+
+/** More search results are asked for when the last row shown is this close to the end of what is loaded. */
+private const val LOAD_MORE_AHEAD = 4
 
 /** Tabs of the native client. */
 private enum class Section(val label: Int) {
@@ -89,10 +98,12 @@ private object ClientMemory {
     var section: Section? = null
     var query = ""
     var openedPlaylist: String? = null
-    var resultsFrom: Section = Section.SEARCH
-    var lastQuery = ""
-    var searchKept = false
+    var resultsFrom: Section = Section.HISTORY
     var startupDone = false
+    // The search results (kept here, in Kotlin, not in the yewtube session), what asked for them and the next page.
+    var searchItems: List<NpItem> = emptyList()
+    var searchNext: Page? = null
+    var searchQuery = ""
 
     /** The tab to show: the one that was open, or else the one chosen in Settings. */
     fun initialSection(ctx: Context): Section {
@@ -112,8 +123,7 @@ private object ClientMemory {
     fun takeTerminalTouch(): Boolean {
         val touched = TerminalHub.takeTerminalTouched()
         if (touched) {
-            resultsFrom = Section.SEARCH
-            searchKept = false
+            resultsFrom = Section.HISTORY
             openedPlaylist = null
         }
         return touched
@@ -122,21 +132,25 @@ private object ClientMemory {
     /** Keeps the screen's state; the tab and typed text only if the app is not closing. */
     fun save(
         finishing: Boolean, currentSection: Section, currentQuery: String, currentPlaylist: String?,
-        from: Section, last: String, kept: Boolean, started: Boolean
+        from: Section, started: Boolean, items: List<NpItem>, next: Page?, searched: String
     ) {
         resultsFrom = from
-        lastQuery = last
-        searchKept = kept
         if (finishing) {
             section = null
             query = ""
             openedPlaylist = null
             startupDone = false
+            searchItems = emptyList()
+            searchNext = null
+            searchQuery = ""
         } else {
             section = currentSection
             query = currentQuery
             openedPlaylist = currentPlaylist
             startupDone = started
+            searchItems = items
+            searchNext = next
+            searchQuery = searched
         }
     }
 }
@@ -175,29 +189,18 @@ private val OTHER_ACTIONS: List<Pair<Int, (Int, Boolean) -> String>> = listOf(
 
 private val thumbnails = LruCache<String, ImageBitmap>(120)
 
-/** Asks the Python session whether the search results are being kept aside (see android_views.py). */
-private fun pythonKeepsSearch(): Boolean = runCatching {
-    Python.getInstance().getModule("android_views").callAttr("has_stash").toBoolean()
-}.getOrDefault(false)
-
-/** The yewtube "order" option (the same one as in Settings), or null when it cannot be read. */
-private fun loadOrder(): ConfigOption? = parseConfigState(
-    Python.getInstance().getModule("android_settings").callAttr("snapshot").toString()
-).options.firstOrNull { it.key == "ORDER" }
-
-private fun saveOrder(value: String): Boolean = JSONObject(
-    Python.getInstance().getModule("android_settings").callAttr("set_value", "ORDER", value).toString()
-).optBoolean("ok")
-
-@Composable
-private fun orderName(value: String): String = stringResource(
-    when (value) {
-        "date" -> R.string.orderui_date
-        "views" -> R.string.orderui_views
-        "title" -> R.string.orderui_title
-        else -> R.string.orderui_relevance
-    }
+/** A search result as a row of the list; [n] is its position, starting at 1. */
+private fun NpItem.toClientItem(n: Int) = ClientItem(
+    n = n, id = id, title = title, lengthSec = lengthSec, author = author, views = formatViews(views), date = date
 )
+
+private fun formatViews(count: Long): String = when {
+    count < 0 -> ""
+    count >= 1_000_000_000 -> "%.1fB".format(count / 1e9)
+    count >= 1_000_000 -> "%.1fM".format(count / 1e6)
+    count >= 1_000 -> "%.1fK".format(count / 1e3)
+    else -> count.toString()
+}
 
 @Composable
 fun ClientScreen(modifier: Modifier = Modifier) {
@@ -216,16 +219,22 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     // The tab chosen in Settings is the one shown when the client opens; coming back from the terminal it is
     // the tab that was open.
     var section by rememberSaveable { mutableStateOf(ClientMemory.initialSection(ctx)) }
-    // Which tab produced the results yewtube currently holds (history and playlists replace the search results).
+    // Which tab produced the results yewtube currently holds (history and playlists).
     var resultsFrom by rememberSaveable { mutableStateOf(ClientMemory.resultsFrom) }
     // The history of a startup tab set to History is loaded once the session is ready.
     var startupDone by rememberSaveable { mutableStateOf(ClientMemory.startupDone) }
-    // Last search sent; repeated when the search results kept aside no longer exist (e.g. the app process restarted).
-    var lastQuery by rememberSaveable { mutableStateOf(ClientMemory.lastQuery) }
-    // True once the search results were put aside (viewstash) in this session.
-    var searchKept by remember { mutableStateOf(ClientMemory.searchKept) }
     // Name of the saved playlist shown inside the Playlists tab, if one is open.
     var openedPlaylist by rememberSaveable { mutableStateOf(ClientMemory.openedPlaylist) }
+    // The search results, the reference to the next page, the text that asked for them and the loading flags.
+    var searchItems by remember { mutableStateOf(ClientMemory.searchItems) }
+    var searchNext by remember { mutableStateOf(ClientMemory.searchNext) }
+    var searchQuery by remember { mutableStateOf(ClientMemory.searchQuery) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchLoadingMore by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf("") }
+    // The id of the search result tapped to play, marked while its video loads.
+    var searchTapped by remember { mutableStateOf<String?>(null) }
+    val searchListState = rememberLazyListState()
     // The old list stays hidden until the session has taken this many snapshots (the new list is then in):
     // comparing the lists is not enough, as the new one may be identical to the old one.
     var waitSeq by remember { mutableStateOf<Int?>(null) }
@@ -233,8 +242,8 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<Int?>(null) }
+    var addingNative by remember { mutableStateOf<ClientItem?>(null) }
     var clearingHistory by remember { mutableStateOf(false) }
-    var order by remember { mutableStateOf<ConfigOption?>(null) }
     val queueModeFlow = remember(ctx.applicationContext) { FeaturePrefs.queueMode(ctx.applicationContext) }
     val savedQueueMode by queueModeFlow.collectAsState(initial = null)
     var selectedQueueMode by remember { mutableStateOf<QueueMode?>(null) }
@@ -246,18 +255,20 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         if (typed.isEmpty()) searches
         else searches.filter { it.contains(typed, ignoreCase = true) && !it.equals(typed, ignoreCase = true) }
     }
-    val showHistory = section == Section.SEARCH && focused && suggestions.isNotEmpty()
+    val searching = section == Section.SEARCH
+    val showHistory = searching && focused && suggestions.isNotEmpty()
     val waiting = waitSeq?.let { state.seq < it } ?: false
-    val hideResults = (section == Section.SEARCH && resultsFrom != Section.SEARCH) || waiting
-    val shownItems = if (hideResults) emptyList() else state.items
-    val shownMessage = if (hideResults) "" else state.message
-    val shownPages = if (hideResults) 0 else state.pages
+    val shownItems = if (waiting) emptyList() else state.items
+    val shownMessage = if (waiting) "" else state.message
+    val shownPages = if (waiting) 0 else state.pages
+    // The rows of the Search tab come from the search results kept here; the other tabs show the yewtube list.
+    val searchRows = remember(searchItems) { searchItems.mapIndexed { index, item -> item.toClientItem(index + 1) } }
     // Playback runs in its own thread in every view, so nothing has to be switched here.
     DisposableEffect(Unit) {
         onDispose {
             ClientMemory.save(
                 ctx.activityFinishing(), section, query, openedPlaylist,
-                resultsFrom, lastQuery, searchKept, startupDone
+                resultsFrom, startupDone, searchItems, searchNext, searchQuery
             )
         }
     }
@@ -272,30 +283,14 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    fun refreshOrder() {
-        scope.launch { order = withContext(Dispatchers.Default) { runCatching { loadOrder() }.getOrNull() } }
-    }
-
-    // Read the order setting once the session is ready and whenever the tab changes (Settings may have changed it).
-    LaunchedEffect(state.ready, section) {
-        if (state.ready) order = withContext(Dispatchers.Default) { runCatching { loadOrder() }.getOrNull() }
-    }
-
     /**
-     * Sends a command that replaces yewtube's result list. The search results are put aside first so
-     * coming back to Search restores them without a new search; the old list stays hidden until the
-     * new one arrives (one snapshot per command sent).
+     * Sends a command that replaces yewtube's result list (history or a playlist); the old list stays hidden
+     * until the new one arrives (one snapshot per command sent).
      */
     fun replaceResults(source: Section, command: String) {
-        val keepSearch = resultsFrom == Section.SEARCH && source != Section.SEARCH
-        if (resultsFrom != source) waitSeq = state.seq + if (keepSearch) 2 else 1
+        if (resultsFrom != source) waitSeq = state.seq + 1
         resultsFrom = source
-        if (keepSearch) {
-            searchKept = true
-            TerminalHub.runCommands("viewstash", command)
-        } else {
-            TerminalHub.runCommand(command)
-        }
+        TerminalHub.runCommand(command)
     }
 
     /** Removes one video from the play history and shows the history again so the list is up to date. */
@@ -308,9 +303,23 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    /** Adds videos to a saved playlist (created when it does not exist) and refreshes the playlist list. */
+    fun addToPlaylist(name: String, rows: List<ClientItem>) {
+        scope.launch {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val json = JSONArray(rows.map {
+                        JSONObject().put("id", it.id).put("title", it.title).put("length", it.lengthSec)
+                    }).toString()
+                    Python.getInstance().getModule("yt_client").callAttr("add_to_playlist", name, json)
+                }
+            }
+            TerminalHub.onIdle()
+        }
+    }
+
     // A startup tab set to History needs its list loaded; back from the terminal on History the list yewtube
-    // holds may be a terminal search, so the history is loaded again (that list is kept aside as the Search
-    // results). Playlists and Search need nothing.
+    // holds may be a terminal search, so the history is loaded again. Playlists and Search need nothing.
     LaunchedEffect(state.ready) {
         if (state.ready && !touchedHandled) {
             touchedHandled = true
@@ -325,22 +334,66 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         val text = query.trim().trimStart('.', '/').trim()
         if (text.isNotEmpty()) {
             focus.clearFocus()
-            lastQuery = text
             TerminalPreferences.addSearch(ctx, text)
-            replaceResults(Section.SEARCH, "/$text")
-            refreshOrder()
+            searchQuery = text
+            searchItems = emptyList()
+            searchNext = null
+            searchError = ""
+            searchLoadingMore = false
+            searchLoading = true
+            scope.launch {
+                try {
+                    val page = NewPipeClient.search(text)
+                    if (searchQuery == text) {
+                        // YouTube playlists in the results are not opened yet: only videos are listed.
+                        searchItems = page.items.filter { !it.isPlaylist }
+                        searchNext = page.next
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (searchQuery == text) searchError = error.message ?: error.javaClass.simpleName
+                }
+                if (searchQuery == text) searchLoading = false
+            }
         }
     }
 
-    /** The order is applied when results are fetched, so a new choice repeats the current search. */
-    fun pickOrder(value: String) {
+    /** Asks for the next page of the results and appends it (videos already listed are skipped). */
+    fun loadMore() {
+        val next = searchNext ?: return
+        if (searchLoading || searchLoadingMore || searchQuery.isEmpty()) return
+        val asked = searchQuery
+        searchLoadingMore = true
         scope.launch {
-            val saved = withContext(Dispatchers.Default) { runCatching { saveOrder(value) }.getOrDefault(false) }
-            refreshOrder()
-            if (saved && lastQuery.isNotEmpty() && resultsFrom == Section.SEARCH) {
-                replaceResults(Section.SEARCH, "/$lastQuery")
+            try {
+                val page = NewPipeClient.searchMore(asked, next)
+                if (searchQuery == asked) {
+                    val known = searchItems.map { it.id }.toSet()
+                    searchItems = searchItems + page.items.filter { !it.isPlaylist && it.id !in known }
+                    searchNext = page.next
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (searchQuery == asked) {
+                    searchError = error.message ?: error.javaClass.simpleName
+                    // No retry loop on a failure: the list ends here until a new search.
+                    searchNext = null
+                }
             }
+            searchLoadingMore = false
         }
+    }
+
+    // Loads the next page when the last row on screen is close to the end of the loaded ones.
+    LaunchedEffect(searchListState, searchItems.size, searchNext) {
+        snapshotFlow { searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { last ->
+                if (searchItems.isNotEmpty() && searchNext != null && last >= searchItems.size - LOAD_MORE_AHEAD) {
+                    loadMore()
+                }
+            }
     }
 
     fun select(target: Section) {
@@ -350,16 +403,6 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         openedPlaylist = null
         if (target == Section.HISTORY && section != Section.HISTORY) {
             replaceResults(Section.HISTORY, "history")
-        } else if (target == Section.SEARCH && resultsFrom != Section.SEARCH) {
-            if (searchKept || pythonKeepsSearch()) {
-                // Bring the search results back from memory: no new search.
-                waitSeq = state.seq + 1
-                resultsFrom = Section.SEARCH
-                TerminalHub.runCommand("viewrestore")
-            } else if (lastQuery.isNotEmpty()) {
-                // The kept results are gone (the process restarted): search again.
-                replaceResults(Section.SEARCH, "/$lastQuery")
-            }
         }
         section = target
     }
@@ -383,19 +426,13 @@ fun ClientScreen(modifier: Modifier = Modifier) {
         } else if (section == Section.DOWNLOADS) {
             DownloadsScreen(Modifier.weight(1f).fillMaxWidth())
         } else {
-            if (section == Section.SEARCH) {
+            if (searching) {
                 SearchBox(
                     query = query,
                     onQuery = { text -> query = text },
                     onFocus = { hasFocus -> focused = hasFocus },
                     onSearch = { search() }
                 )
-                val currentOrder = order
-                if (currentOrder != null) {
-                    OrderRow(currentOrder) { value ->
-                        if (value != currentOrder.value) pickOrder(value)
-                    }
-                }
             }
             if (section == Section.PLAYLISTS) {
                 OpenedPlaylistBar(openedPlaylist.orEmpty()) { openedPlaylist = null }
@@ -405,7 +442,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             if (queueMode != null && section != Section.PLAYLISTS) {
                 QueueModeRow(
                     mode = queueMode,
-                    showSave = section == Section.SEARCH && state.mode == "normal" && shownItems.isNotEmpty(),
+                    showSave = searching && searchRows.isNotEmpty(),
                     onPick = { value ->
                         selectedQueueMode = value
                         FeaturePrefs.saveQueueMode(ctx, value)
@@ -422,18 +459,22 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                     ) { Text(stringResource(R.string.history_clear), fontSize = 12.sp) }
                 }
             }
-            if (state.busy || !state.ready || waiting || loadingPlay) {
+            val busy = if (searching) searchLoading || searchLoadingMore else state.busy || !state.ready || waiting
+            if (busy || loadingPlay) {
                 LinearProgressIndicator(Modifier.fillMaxWidth(), color = ACCENT, trackColor = Color(0xFF2A2A2A))
             }
+            val message = if (searching) searchError else shownMessage
             if (loadingPlay) {
                 Text(
                     stringResource(R.string.client_loading_track),
                     style = small.copy(color = ACCENT),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
-            } else if (shownMessage.isNotEmpty()) {
-                Text(shownMessage, style = small.copy(color = ACCENT), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            } else if (message.isNotEmpty()) {
+                Text(message, style = small.copy(color = ACCENT), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
+            val rows = if (searching) searchRows else shownItems
+            val emptyList = if (searching) rows.isEmpty() && !searchLoading else state.ready && rows.isEmpty() && !waiting
             if (showHistory) {
                 SearchHistoryPanel(
                     entries = suggestions,
@@ -445,7 +486,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                     onClear = { TerminalPreferences.clearSearches(ctx) },
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
-            } else if (state.ready && shownItems.isEmpty() && !waiting) {
+            } else if (emptyList) {
                 Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(
@@ -464,8 +505,21 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                 // In a saved playlist a tap plays the track and queues the whole rest of the playlist, written as
                 // an explicit range up to the last row shown; the chosen playback mode does not apply there.
                 val listEnd = if (listName != null) shownItems.lastOrNull()?.n else null
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(shownItems, key = { "${it.n}-${it.id}" }) { item ->
+                // What a tap on a search result queues, from the playback selector.
+                val nativeMode = when (queueMode) {
+                    QueueMode.NONE -> NativeMode.ONE
+                    QueueMode.RELATED -> NativeMode.RELATED
+                    else -> NativeMode.REST
+                }
+                val playSearch: (ClientItem, Boolean?) -> Unit = { row, video ->
+                    val tapped = searchItems.getOrNull(row.n - 1)
+                    if (tapped != null) {
+                        searchTapped = tapped.id
+                        NativePlayback.play(searchItems, tapped, nativeMode, video)
+                    }
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (searching) searchListState else rememberLazyListState()) {
+                    items(rows, key = { "${it.n}-${it.id}" }) { item ->
                         // An entry of an opened playlist or of the history can be removed from it.
                         val remove: (() -> Unit)? = when {
                             listName != null -> {
@@ -478,12 +532,14 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                         }
                         ResultRow(
                             item,
-                            playlist = state.mode == "ytpl",
+                            playlist = !searching && state.mode == "ytpl",
                             queueRest = listName != null || queueMode == null || queueMode == QueueMode.PAGE,
                             related = listName == null && queueMode == QueueMode.RELATED,
                             queueEnd = listEnd,
-                            marked = loadingPlay && pendingResult == item.n,
-                            onAdd = { adding = it },
+                            native = searching,
+                            onNativePlay = playSearch,
+                            marked = loadingPlay && if (searching) searchTapped == item.id else pendingResult == item.n,
+                            onAdd = { row -> if (searching) addingNative = row else adding = row.n },
                             onDownload = { kind -> DownloadHub.loadFormats(item.id, item.title, kind) },
                             onRemove = remove,
                             removeLabel = if (inHistory) R.string.history_remove_item else R.string.pledit_remove
@@ -491,7 +547,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                     }
                 }
             }
-            if (!showHistory && shownPages > 1) {
+            if (!showHistory && !searching && shownPages > 1) {
                 PageBar(state.page, shownPages)
             }
         }
@@ -499,8 +555,12 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     ClientDialogs(
         saving = saving,
         onSavingChange = { saving = it },
+        onSaveName = { name -> addToPlaylist(name, searchRows) },
         adding = adding,
         onAddingChange = { adding = it },
+        addingNative = addingNative,
+        onAddingNativeChange = { addingNative = it },
+        onAddNative = { name, row -> addToPlaylist(name, listOf(row)) },
         clearingHistory = clearingHistory,
         onClearingHistoryChange = { clearingHistory = it },
         inOpenedPlaylist = section == Section.PLAYLISTS,
@@ -591,37 +651,6 @@ private fun SearchBox(
     }
 }
 
-/** The "order by" picker under the search box. */
-@Composable
-private fun OrderRow(current: ConfigOption, onPick: (String) -> Unit) {
-    val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED)
-    var menu by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(stringResource(R.string.orderui_label), style = small)
-        Box {
-            Text(
-                orderName(current.value) + " \u25BE",
-                style = small.copy(color = ACCENT),
-                modifier = Modifier.clickable { menu = true }.padding(horizontal = 8.dp, vertical = 8.dp)
-            )
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                current.options.forEach { value ->
-                    DropdownMenuItem(
-                        text = { Text(orderName(value)) },
-                        onClick = {
-                            menu = false
-                            onPick(value)
-                        }
-                    )
-                }
-            }
-        }
-    }
-}
-
 /** Back arrow and name of the playlist opened inside the Playlists tab. */
 @Composable
 private fun OpenedPlaylistBar(name: String, onBack: () -> Unit) {
@@ -678,8 +707,12 @@ private fun PageBar(page: Int, pages: Int) {
 private fun ClientDialogs(
     saving: Boolean,
     onSavingChange: (Boolean) -> Unit,
+    onSaveName: (String) -> Unit,
     adding: Int?,
     onAddingChange: (Int?) -> Unit,
+    addingNative: ClientItem?,
+    onAddingNativeChange: (ClientItem?) -> Unit,
+    onAddNative: (String, ClientItem) -> Unit,
     clearingHistory: Boolean,
     onClearingHistoryChange: (Boolean) -> Unit,
     inOpenedPlaylist: Boolean,
@@ -690,7 +723,7 @@ private fun ClientDialogs(
             title = stringResource(R.string.playlist_save_title),
             confirmLabel = stringResource(R.string.playlist_save_confirm),
             onConfirm = { name ->
-                TerminalHub.runCommand("save $name")
+                onSaveName(name)
                 onSavingChange(false)
             },
             onDismiss = { onSavingChange(false) }
@@ -709,6 +742,16 @@ private fun ClientDialogs(
                 onAddingChange(null)
             },
             onDismiss = { onAddingChange(null) }
+        )
+    }
+    if (addingNative != null) {
+        val target: ClientItem = addingNative
+        AddToPlaylistDialog(
+            onPick = { name ->
+                onAddNative(name, target)
+                onAddingNativeChange(null)
+            },
+            onDismiss = { onAddingNativeChange(null) }
         )
     }
     if (clearingHistory) {
@@ -774,8 +817,10 @@ private fun SearchHistoryPanel(
  * One result of the list. [marked] is true for the result tapped while its video loads: the row gets the same
  * green as the playing entry of the queue, and its title turns green. [related] makes a tap play only that video
  * and queue the videos YouTube suggests after it. [queueEnd], when given, is the number of the last row of the
- * list: a tap then queues the range up to it. [onRemove], when given, adds a menu entry named [removeLabel]
- * (remove from the opened playlist, or from the history).
+ * list: a tap then queues the range up to it. With [native] (the Search tab) the row plays through
+ * [onNativePlay] (video: null follows the settings, true or false forces it) and its share and open-with actions
+ * work on the video's link. [onRemove], when given, adds a menu entry named [removeLabel] (remove from the
+ * opened playlist, or from the history).
  */
 @Composable
 private fun ResultRow(
@@ -784,12 +829,15 @@ private fun ResultRow(
     queueRest: Boolean,
     related: Boolean = false,
     queueEnd: Int? = null,
+    native: Boolean = false,
+    onNativePlay: (ClientItem, Boolean?) -> Unit = { _, _ -> },
     marked: Boolean = false,
-    onAdd: (Int) -> Unit,
+    onAdd: (ClientItem) -> Unit,
     onDownload: (String) -> Unit,
     onRemove: (() -> Unit)? = null,
     removeLabel: Int = R.string.pledit_remove
 ) {
+    val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val titleStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = if (marked) ACCENT else FG)
     val subtitleStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MUTED)
@@ -805,6 +853,7 @@ private fun ResultRow(
             TerminalHub.runPlay(line)
         }
     }
+    val link = "https://www.youtube.com/watch?v=${item.id}"
     Row(
         Modifier.fillMaxWidth()
             .background(if (marked) Color(0xFF1B241B) else Color.Transparent)
@@ -812,7 +861,9 @@ private fun ResultRow(
                 // Playlists open; videos play (and queue the rest of the list or YouTube's suggestions, depending
                 // on the queue mode). Tapping the same video again while it loads is ignored; tapping another one
                 // replaces the pending request.
-                if (playlist) {
+                if (native) {
+                    onNativePlay(item, null)
+                } else if (playlist) {
                     TerminalHub.runCommand(item.n.toString())
                 } else {
                     play(selection(item.n, queueRest, queueEnd))
@@ -848,12 +899,13 @@ private fun ResultRow(
                     Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.client_more_options), tint = FG)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    PLAY_ACTIONS.forEach { (label, command) ->
+                    PLAY_ACTIONS.forEachIndexed { index, (label, command) ->
                         DropdownMenuItem(
                             text = { Text(stringResource(label)) },
                             onClick = {
                                 menu = false
-                                play(command(item.n, queueRest, queueEnd))
+                                // The first action is audio, the second video.
+                                if (native) onNativePlay(item, index == 1) else play(command(item.n, queueRest, queueEnd))
                             }
                         )
                     }
@@ -875,7 +927,7 @@ private fun ResultRow(
                         text = { Text(stringResource(R.string.client_add)) },
                         onClick = {
                             menu = false
-                            onAdd(item.n)
+                            onAdd(item)
                         }
                     )
                     if (onRemove != null) {
@@ -892,7 +944,19 @@ private fun ResultRow(
                             text = { Text(stringResource(label)) },
                             onClick = {
                                 menu = false
-                                TerminalHub.runCommand(command(item.n, queueRest))
+                                if (native) {
+                                    runCatching {
+                                        if (label == R.string.client_share) {
+                                            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                                .putExtra(Intent.EXTRA_TEXT, link)
+                                            ctx.startActivity(Intent.createChooser(send, null))
+                                        } else {
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                                        }
+                                    }
+                                } else {
+                                    TerminalHub.runCommand(command(item.n, queueRest))
+                                }
                             }
                         )
                     }
