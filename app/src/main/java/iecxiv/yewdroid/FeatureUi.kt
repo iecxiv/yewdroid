@@ -5,23 +5,18 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val BG = Color(0xFF0C0C0C)
-private val FG = Color(0xFFDCDFE4)
 private val ACCENT = Color(0xFF98C379)
 private val MUTED = Color(0xFF7F848E)
 
@@ -67,47 +62,6 @@ internal fun QueueModeRow(mode: QueueMode, showSave: Boolean, onPick: (QueueMode
                 onClick = onSave,
                 colors = ButtonDefaults.textButtonColors(contentColor = ACCENT)
             ) { Text(stringResource(R.string.client_save_playlist), fontSize = 12.sp) }
-        }
-    }
-}
-
-/** The Settings section with the switch that enables the terminal. */
-@Composable
-internal fun FeatureSettings() {
-    val ctx = LocalContext.current
-    val flow = remember(ctx.applicationContext) { FeaturePrefs.terminalEnabled(ctx.applicationContext) }
-    val saved by flow.collectAsState(initial = null)
-    var selected by remember { mutableStateOf<Boolean?>(null) }
-    val enabled = selected ?: saved ?: return
-    val body = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = FG)
-    val note = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color.Gray)
-    SettingsSection(stringResource(R.string.feat_terminal_section)) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable {
-                    val value = !enabled
-                    selected = value
-                    FeaturePrefs.saveTerminalEnabled(ctx, value)
-                }
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.feat_terminal_title), style = body)
-                Text(stringResource(R.string.feat_terminal_desc), style = note)
-            }
-            Switch(
-                checked = enabled,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = BG,
-                    checkedTrackColor = ACCENT,
-                    checkedBorderColor = ACCENT,
-                    uncheckedThumbColor = FG,
-                    uncheckedTrackColor = Color(0xFF2A2A2A),
-                    uncheckedBorderColor = Color(0xFF555555)
-                )
-            )
         }
     }
 }
