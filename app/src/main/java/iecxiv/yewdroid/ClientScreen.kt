@@ -242,6 +242,21 @@ private object NativeResults {
 private fun LibraryTrack.asItem() = NpItem(id, title, author, lengthSec, channelUrl = channelUrl)
 private fun NpItem.asTrack() = LibraryTrack(id, title, lengthSec, author, channelUrl)
 
+/** Every video of a YouTube playlist, following its pages (capped so a huge list cannot run away). */
+private suspend fun loadWholePlaylist(url: String): List<NpItem> {
+    val first = NewPipeClient.playlist(url)
+    val all = ArrayList(first.items)
+    var next = first.next
+    var pages = 0
+    while (next != null && pages < 40) {
+        val more = NewPipeClient.playlistMore(url, next)
+        all.addAll(more.items)
+        next = more.next
+        pages++
+    }
+    return all.filter { !it.isPlaylist && it.id.isNotEmpty() }.distinctBy { it.id }
+}
+
 @Composable
 private fun channelTabLabel(filter: String): String = when (filter) {
     "videos" -> stringResource(R.string.ns_filter_videos)
@@ -325,6 +340,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
     var tapped by remember { mutableStateOf<String?>(null) }
     var save by remember { mutableStateOf(false) }
+    var savePl by remember { mutableStateOf<Pair<String, String>?>(null) }
     var add by remember { mutableStateOf<NpItem?>(null) }
     var newName by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<LibraryPlaylist?>(null) }
@@ -468,6 +484,11 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                         Text(stringResource(if (isSubscribed(channel.url)) R.string.ns_unsubscribe else R.string.ns_subscribe))
                     }
                 }
+                if (searchTab) NativeResults.playlist?.let { playlistUrl ->
+                    TextButton(onClick = { savePl = playlistUrl to NativeResults.title }, enabled = ready) {
+                        Text(stringResource(R.string.playlist_save_confirm))
+                    }
+                }
             }
             if (searchTab) NativeResults.channel?.takeIf { it.tabs.size > 1 }?.let { channel ->
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
@@ -535,6 +556,8 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                             onSubscribe = if (channelOfItem.isNotBlank()) ({ toggleSubscription(channelOfItem, item.title.takeIf { item.isChannel } ?: item.author) }) else null,
                             onChannel = if (!item.isPlaylist && item.channelUrl.isNotBlank() && NativeResults.channel == null)
                                 ({ NativeResults.openChannel(item.channelUrl, item.author) }) else null,
+                            onSavePlaylist = if (searchTab && item.isPlaylist && !item.isChannel && item.url.isNotBlank() && ready)
+                                ({ savePl = item.url to item.title }) else null,
                             onPlay = { play(item, it) }, onAdd = { add = item },
                             onDownload = { DownloadHub.loadFormats(item.id, item.title, it) },
                             onRemove = if (historyTab) ({ edit { LibraryStore.removeFromHistory(item.id) } })
@@ -559,6 +582,17 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     if (save && ready) NameDialog(stringResource(R.string.playlist_save_title), stringResource(R.string.playlist_save_confirm),
         onConfirm = { name -> edit { LibraryStore.addToPlaylist(name, items.filter { !it.isPlaylist }.map { it.asTrack() }) }; save = false },
         onDismiss = { save = false })
+    savePl?.let { target -> if (ready) NameDialog(stringResource(R.string.playlist_save_title), stringResource(R.string.playlist_save_confirm),
+        initial = target.second, onConfirm = { name ->
+            savePl = null
+            scope.launch {
+                try {
+                    val tracks = loadWholePlaylist(target.first)
+                    edit { LibraryStore.addToPlaylist(name, tracks.map { it.asTrack() }) }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { uiError = failure.message ?: failure.javaClass.simpleName }
+            }
+        }, onDismiss = { savePl = null }) }
     if (add != null && ready) {
         val target = add!!
         if (newName) NameDialog(stringResource(R.string.playlist_new), stringResource(R.string.playlist_add_confirm),
@@ -585,7 +619,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
 
 @Composable
 private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean, columns: Set<String>?,
-    subscribed: Boolean, onSubscribe: (() -> Unit)?, onChannel: (() -> Unit)?,
+    subscribed: Boolean, onSubscribe: (() -> Unit)?, onChannel: (() -> Unit)?, onSavePlaylist: (() -> Unit)?,
     onPlay: (Boolean?) -> Unit, onAdd: () -> Unit, onDownload: (String) -> Unit,
     onRemove: (() -> Unit)?, removeLabel: Int) {
     val ctx = LocalContext.current
@@ -622,6 +656,11 @@ private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean
         if (item.isChannel && onSubscribe != null) {
             TextButton(onClick = onSubscribe) {
                 Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe), fontSize = 12.sp)
+            }
+        }
+        if (onSavePlaylist != null) {
+            TextButton(onClick = onSavePlaylist) {
+                Text(stringResource(R.string.playlist_save_confirm), fontSize = 12.sp)
             }
         }
         if (!item.isPlaylist) Box {
