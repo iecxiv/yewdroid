@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_section">Actualizaciones de la app</string>
+    <string name="update_desc">Busca la última versión publicada en GitHub (iecxiv/yewdroid).</string>
+    <string name="update_auto">Buscar automáticamente</string>
+    <string name="update_auto_desc">Busca una versión nueva al abrir la app, como máximo una vez al día.</string>
+    <string name="update_current">Versión instalada: %1$s</string>
+    <string name="update_check_now">Buscar ahora</string>
+    <string name="update_checking">Buscando…</string>
+    <string name="update_up_to_date">Tienes la última versión.</string>
+    <string name="update_available">Nueva versión disponible: %1$s (%2$s MB)</string>
+    <string name="update_download">Descargar e instalar</string>
+    <string name="update_downloading">Descargando… %1$d%%</string>
+    <string name="update_install">Instalar</string>
+    <string name="update_ready">Descargada. Pulsa Instalar para continuar.</string>
+    <string name="update_permission">Permite a YewDroid instalar apps en la pantalla que se ha abierto, vuelve y pulsa Instalar.</string>
+    <string name="update_error">Error al actualizar: %1$s</string>
+    <string name="update_later">Más tarde</string>
+    <string name="update_prompt_title">Nueva versión %1$s</string>
+    <string name="update_prompt_text">Hay una nueva versión de YewDroid disponible.</string>
+</resources>

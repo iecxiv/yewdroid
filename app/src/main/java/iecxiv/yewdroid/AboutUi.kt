@@ -40,7 +40,7 @@ private fun appVersionName(context: Context): String = try {
     ""
 }
 
-/** The last section of Settings: the app version and a link to the repository. */
+/** The last sections of Settings: the app updates, then the app version and a link to the repository. */
 @Composable
 internal fun AboutSettings() {
     val ctx = LocalContext.current
@@ -49,6 +49,7 @@ internal fun AboutSettings() {
     val link = TextStyle(
         fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = ACCENT, textDecoration = TextDecoration.Underline
     )
+    UpdateSettings()
     SettingsSection(stringResource(R.string.about_section)) {
         if (version.isNotEmpty()) {
             Text(stringResource(R.string.about_version, version), style = body)
