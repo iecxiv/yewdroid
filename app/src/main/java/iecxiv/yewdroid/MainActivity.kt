@@ -160,6 +160,7 @@ fun MainScreen() {
         return
     }
     BackHandler(enabled = playerOpen && playing) { playerOpen = false }
+    UpdatePrompt()
 
     Column(Modifier.fillMaxSize().background(BG).systemBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
