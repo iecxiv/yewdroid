@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -47,6 +48,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -348,6 +350,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     var clear by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
     var uiError by remember { mutableStateOf<String?>(null) }
+    var remoteSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     val searchTab = tab == UiPrefs.TAB_SEARCH
     val localTab = tab == UiPrefs.TAB_PLAYLISTS
     val historyTab = tab == UiPrefs.TAB_HISTORY
@@ -416,6 +419,14 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             .collect { last ->
                 if (NativeResults.items.isNotEmpty() && last >= NativeResults.items.size - 4) NativeResults.more()
             }
+    }
+    LaunchedEffect(query, focused, searchTab, atRoot) {
+        if (!searchTab || !atRoot || !focused || query.isBlank()) {
+            remoteSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(250)
+        remoteSuggestions = SearchSuggestions.fetch(query.trim())
     }
     Column(modifier) {
         Row(Modifier.fillMaxWidth()) {
@@ -509,14 +520,21 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                 Text(it, color = Color(0xFFE06C75))
                 TextButton(onClick = { NativeResults.retry() }) { Text("Reintentar") }
             }
-            val suggestions = searches.filter { query.isBlank() || it.contains(query, true) }
+            val matchingSearches = searches.filter { query.isBlank() || it.contains(query, true) }
+            val suggestions = SearchSuggestions.merge(matchingSearches, remoteSuggestions)
             if (searchTab && atRoot && focused && suggestions.isNotEmpty()) {
-                TextButton(onClick = { TerminalPreferences.clearSearches(ctx) }) { Text(stringResource(R.string.client_history_clear)) }
+                if (matchingSearches.isNotEmpty()) {
+                    TextButton(onClick = { TerminalPreferences.clearSearches(ctx) }) { Text(stringResource(R.string.client_history_clear)) }
+                }
                 LazyColumn(Modifier.weight(1f)) {
-                    items(suggestions, key = { it }) { value ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(value, color = FG, modifier = Modifier.weight(1f).clickable { search(value) }.padding(12.dp))
-                            TextButton(onClick = { TerminalPreferences.removeSearch(ctx, value) }) { Text("×") }
+                    items(suggestions, key = { it.text }) { entry ->
+                        Row(Modifier.fillMaxWidth().clickable { search(entry.text) }, verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (entry.fromHistory) Icons.Filled.History else Icons.Filled.Search, null, tint = MUTED,
+                                modifier = Modifier.padding(start = 12.dp).size(18.dp))
+                            Text(entry.text, color = FG, modifier = Modifier.weight(1f).padding(12.dp))
+                            if (entry.fromHistory) {
+                                TextButton(onClick = { TerminalPreferences.removeSearch(ctx, entry.text) }) { Text("×") }
+                            }
                         }
                     }
                 }
