@@ -130,7 +130,7 @@ object NativeSettingsStore {
             ConfigOption("ORDER", "choice", false, text("ORDER", "relevance"),
                 listOf("relevance", "date", "views", "rating", "title")),
             ConfigOption("COLUMNS", "columns", false, text("COLUMNS", "date user"), COLUMN_NAMES),
-            ConfigOption("SHOW_VIDEO", "bool", flag("SHOW_VIDEO", false), "", emptyList()),
+            ConfigOption("SHOW_VIDEO", "bool", flag("SHOW_VIDEO", true), "", emptyList()),
             ConfigOption("ALWAYS_REPEAT", "bool", flag("ALWAYS_REPEAT", false), "", emptyList()),
             ConfigOption("HISTORY", "bool", flag("HISTORY", true), "", emptyList())
         )
