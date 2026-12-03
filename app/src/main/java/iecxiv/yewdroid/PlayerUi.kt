@@ -3,6 +3,7 @@ package iecxiv.yewdroid
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -25,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -34,6 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 
 private val BG = Color(0xFF0C0C0C)
 private val FG = Color(0xFFDCDFE4)
@@ -213,7 +217,12 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
     val repeat by TerminalHub.repeat.collectAsState()
     val speed by TerminalHub.speed.collectAsState()
     val sleepAt by TerminalHub.sleepAt.collectAsState()
+    val eqState by AudioEq.state.collectAsState()
     var sleepMenu by remember { mutableStateOf(false) }
+    var eqOpen by remember { mutableStateOf(false) }
+    // The queue row being dragged and how far (px) it was dragged from where its place is now.
+    var dragIndex by remember { mutableStateOf<Int?>(null) }
+    var dragOffset by remember { mutableStateOf(0f) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val current = queue.items.getOrNull(queue.index)
     val author = current?.author.orEmpty()
@@ -223,9 +232,9 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
     // Height (px) of the title, progress bar and controls block, which the artwork copies in landscape.
     var blockHeight by remember { mutableStateOf(0) }
     val density = LocalDensity.current
-    // Keeps the marked entry in view, so a change made with next or previous can be seen.
+    // Keeps the marked entry in view, so a change made with next or previous can be seen (not while dragging).
     LaunchedEffect(marked, queue.items.size) {
-        if (marked in queue.items.indices) listState.animateScrollToItem(marked)
+        if (dragIndex == null && marked in queue.items.indices) listState.animateScrollToItem(marked)
     }
     // The panel takes every tap: without a handler of its own, a tap on a part of it that does nothing would pass
     // through to the results list underneath and start whatever result is there.
@@ -284,7 +293,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
             SeekBar(Modifier.fillMaxWidth())
             TransportControls(audioOn)
         }
-        // Queue title with the speed, sleep timer, shuffle and repeat buttons.
+        // Queue title with the speed, equalizer, sleep timer, shuffle and repeat buttons.
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -302,6 +311,13 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 ),
                 modifier = Modifier.clickable { TerminalHub.cycleSpeed() }.padding(horizontal = 10.dp, vertical = 12.dp)
             )
+            IconButton(onClick = { eqOpen = true }) {
+                Icon(
+                    Icons.Filled.Equalizer,
+                    contentDescription = stringResource(R.string.player_equalizer),
+                    tint = if (eqState?.enabled == true) ACCENT else FG
+                )
+            }
             Box {
                 IconButton(onClick = { sleepMenu = true }) {
                     Icon(
@@ -348,6 +364,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 )
             }
         }
+        if (eqOpen) EqualizerDialog(onDismiss = { eqOpen = false })
         if (queue.items.size > 1) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
                 itemsIndexed(queue.items) { index, item ->
@@ -356,6 +373,8 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                     var rowMenu by remember { mutableStateOf(false) }
                     Row(
                         Modifier.fillMaxWidth()
+                            .zIndex(if (dragIndex == index) 1f else 0f)
+                            .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f }
                             .background(if (markedNow) Color(0xFF1B241B) else Color.Transparent)
                             .clickable { TerminalHub.jumpTo(index) }
                             .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
@@ -391,6 +410,46 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                                 modifier = Modifier.padding(start = 8.dp)
                             )
                         }
+                        // The handle: dragging it moves the track. Each time the dragged row passes the middle of
+                        // its neighbour the two swap places and the drag goes on from the new place.
+                        Icon(
+                            Icons.Filled.DragHandle,
+                            contentDescription = stringResource(R.string.player_drag),
+                            tint = MUTED,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp).size(24.dp)
+                                .pointerInput(Unit) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            dragIndex = index
+                                            dragOffset = 0f
+                                        },
+                                        onDragEnd = {
+                                            dragIndex = null
+                                            dragOffset = 0f
+                                        },
+                                        onDragCancel = {
+                                            dragIndex = null
+                                            dragOffset = 0f
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragOffset += amount.y
+                                            val from = dragIndex ?: return@detectDragGestures
+                                            val visible = listState.layoutInfo.visibleItemsInfo
+                                            val me = visible.firstOrNull { it.index == from } ?: return@detectDragGestures
+                                            val center = me.offset + me.size / 2f + dragOffset
+                                            val over = visible.firstOrNull {
+                                                it.index != from && center >= it.offset && center <= it.offset + it.size
+                                            }
+                                            if (over != null) {
+                                                NativePlayback.move(from, over.index)
+                                                dragOffset += (me.offset - over.offset).toFloat()
+                                                dragIndex = over.index
+                                            }
+                                        }
+                                    )
+                                }
+                        )
                         if (index != queue.index) {
                             Box {
                                 IconButton(onClick = { rowMenu = true }) {
