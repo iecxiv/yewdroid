@@ -68,6 +68,13 @@ object DownloadHub {
     }
 
     fun start(state: FormatsState, option: FormatOption) {
+        val context = appContext
+        // With the Wi-Fi only setting on, nothing is queued on mobile data: the picker shows why.
+        if (context != null && NetPrefs.downloadsWifiOnly(context) && NetPrefs.onMetered(context)) {
+            _formats.value = FormatsState(state.ytid, state.title, state.kind,
+                error = context.getString(R.string.net_downloads_wifi_only))
+            return
+        }
         _formats.value = null
         // Keeps the process alive and shows the progress notification while the queue works.
         appContext?.let { DownloadService.start(it) }

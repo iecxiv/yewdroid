@@ -1,5 +1,7 @@
 package iecxiv.yewdroid
 
+import android.content.Context
+import android.net.ConnectivityManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +28,25 @@ import androidx.compose.ui.unit.sp
 private val BG = Color(0xFF0C0C0C)
 private val FG = Color(0xFFDCDFE4)
 private val ACCENT = Color(0xFF98C379)
+
+/** Network options the downloads read: whether they may use mobile data. */
+object NetPrefs {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("yewdroid_net", Context.MODE_PRIVATE)
+
+    /** Whether downloads of videos and audio are only started on an unmetered network such as Wi-Fi (off by default). */
+    fun downloadsWifiOnly(ctx: Context): Boolean = prefs(ctx).getBoolean("downloads_wifi_only", false)
+
+    fun setDownloadsWifiOnly(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("downloads_wifi_only", on).apply()
+    }
+
+    /** True when the active network is metered (mobile data, or a Wi-Fi marked as metered). */
+    fun onMetered(ctx: Context): Boolean = try {
+        ctx.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+    } catch (_: Exception) {
+        false
+    }
+}
 
 @Composable
 private fun NetSwitchRow(title: String, description: String, checked: Boolean, onToggle: () -> Unit) {
@@ -54,12 +75,13 @@ private fun NetSwitchRow(title: String, description: String, checked: Boolean, o
     }
 }
 
-/** What the app may send over the network: search suggestions as you type, and the app update on mobile data. */
+/** What the app may send over the network: search suggestions as you type, and downloads on mobile data. */
 @Composable
 internal fun NetworkSettings() {
     val ctx = LocalContext.current
     var suggestions by remember { mutableStateOf(SearchSuggestions.enabled(ctx)) }
     var wifiOnly by remember { mutableStateOf(AppUpdater.wifiOnly(ctx)) }
+    var downloadsWifi by remember { mutableStateOf(NetPrefs.downloadsWifiOnly(ctx)) }
     SettingsSection(stringResource(R.string.net_section)) {
         NetSwitchRow(
             stringResource(R.string.net_suggestions),
@@ -76,6 +98,14 @@ internal fun NetworkSettings() {
         ) {
             wifiOnly = !wifiOnly
             AppUpdater.setWifiOnly(ctx, wifiOnly)
+        }
+        NetSwitchRow(
+            stringResource(R.string.net_downloads_wifi),
+            stringResource(R.string.net_downloads_wifi_desc),
+            downloadsWifi
+        ) {
+            downloadsWifi = !downloadsWifi
+            NetPrefs.setDownloadsWifiOnly(ctx, downloadsWifi)
         }
     }
 }

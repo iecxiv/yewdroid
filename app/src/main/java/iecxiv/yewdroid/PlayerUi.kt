@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -44,6 +46,9 @@ private fun lengthLabel(seconds: Int): String {
     val secs = seconds % 60
     return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, secs) else "%d:%02d".format(minutes, secs)
 }
+
+/** The speed as shown on the button: 1.0x, 1.25x... */
+private fun speedLabel(speed: Float): String = "%.2f".format(speed).trimEnd('0').let { if (it.endsWith(".")) it + "0" else it } + "x"
 
 /**
  * Size of the artwork shown in the expanded player in portrait when there is no video. Like the video, it never
@@ -206,6 +211,9 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
     val loadingPlay by TerminalHub.loadingPlay.collectAsState()
     val shuffle by TerminalHub.shuffle.collectAsState()
     val repeat by TerminalHub.repeat.collectAsState()
+    val speed by TerminalHub.speed.collectAsState()
+    val sleepAt by TerminalHub.sleepAt.collectAsState()
+    var sleepMenu by remember { mutableStateOf(false) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val current = queue.items.getOrNull(queue.index)
     val author = current?.author.orEmpty()
@@ -276,7 +284,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
             SeekBar(Modifier.fillMaxWidth())
             TransportControls(audioOn)
         }
-        // Queue title with the shuffle and repeat buttons.
+        // Queue title with the speed, sleep timer, shuffle and repeat buttons.
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -286,6 +294,39 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = ACCENT),
                 modifier = Modifier.weight(1f)
             )
+            Text(
+                speedLabel(speed),
+                style = TextStyle(
+                    fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                    color = if (speed == 1f) FG else ACCENT
+                ),
+                modifier = Modifier.clickable { TerminalHub.cycleSpeed() }.padding(horizontal = 10.dp, vertical = 12.dp)
+            )
+            Box {
+                IconButton(onClick = { sleepMenu = true }) {
+                    Icon(
+                        Icons.Filled.Timer,
+                        contentDescription = stringResource(R.string.player_sleep),
+                        tint = if (sleepAt > 0L) ACCENT else FG
+                    )
+                }
+                DropdownMenu(sleepMenu, { sleepMenu = false }) {
+                    listOf(0, 15, 30, 45, 60).forEach { minutes ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (minutes == 0) stringResource(R.string.player_sleep_off)
+                                    else stringResource(R.string.player_sleep_minutes, minutes)
+                                )
+                            },
+                            onClick = {
+                                sleepMenu = false
+                                TerminalHub.setSleepTimer(minutes)
+                            }
+                        )
+                    }
+                }
+            }
             IconButton(onClick = { TerminalHub.toggleShuffle() }) {
                 Icon(
                     Icons.Filled.Shuffle,
@@ -312,11 +353,12 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 itemsIndexed(queue.items) { index, item ->
                     val markedNow = index == marked
                     val loadingNow = pendingIndex == index
+                    var rowMenu by remember { mutableStateOf(false) }
                     Row(
                         Modifier.fillMaxWidth()
                             .background(if (markedNow) Color(0xFF1B241B) else Color.Transparent)
                             .clickable { TerminalHub.jumpTo(index) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -348,6 +390,35 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                                 style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, color = ACCENT),
                                 modifier = Modifier.padding(start = 8.dp)
                             )
+                        }
+                        if (index != queue.index) {
+                            Box {
+                                IconButton(onClick = { rowMenu = true }) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = stringResource(R.string.client_more_options),
+                                        tint = MUTED
+                                    )
+                                }
+                                DropdownMenu(rowMenu, { rowMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.player_queue_next)) },
+                                        onClick = {
+                                            rowMenu = false
+                                            NativePlayback.playNext(index)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.player_queue_remove)) },
+                                        onClick = {
+                                            rowMenu = false
+                                            NativePlayback.removeAt(index)
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.width(16.dp))
                         }
                     }
                 }
