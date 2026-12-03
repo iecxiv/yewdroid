@@ -125,12 +125,14 @@ object TerminalHub {
         exo = p
         p.addListener(listener)
         p.setPlaybackSpeed(speed.value)
+        DownloadHub.appContext?.let { AudioEq.attach(it, p.audioSessionId) }
         surface?.let { p.setVideoSurfaceView(it) }
     }
 
     fun unregisterPlayer() {
         exo?.removeListener(listener)
         exo = null
+        AudioEq.release()
     }
 
     /**

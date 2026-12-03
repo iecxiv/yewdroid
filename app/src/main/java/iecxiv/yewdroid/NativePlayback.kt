@@ -83,6 +83,26 @@ object NativePlayback {
         publishQueue()
     }
 
+    /**
+     * Moves track [from] to place [to] (dragging in the queue). The track that is playing keeps playing and stays
+     * marked wherever it ends up. A hand-made order replaces the shuffle, so there is no order to go back to.
+     */
+    fun move(from: Int, to: Int) {
+        if (from !in queue.indices || to !in queue.indices || from == to) return
+        val list = queue.toMutableList()
+        val item = list.removeAt(from)
+        list.add(to, item)
+        queue = list
+        unshuffled = null
+        index = when {
+            index == from -> to
+            from < index && to >= index -> index - 1
+            from > index && to <= index -> index + 1
+            else -> index
+        }
+        publishQueue()
+    }
+
     fun control(action: String) { when (action) { "next" -> step(1); "prev" -> step(-1); "stop" -> stop() } }
     fun jumpTo(position: Int) { if (position in queue.indices) start(position) }
 
