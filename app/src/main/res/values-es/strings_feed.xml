@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feed_channels">Canales</string>
+    <string name="feed_new">Novedades</string>
+    <string name="feed_refresh">Actualizar</string>
+    <string name="feed_loading">Cargando %1$d de %2$d canales…</string>
+    <string name="feed_failed">No se han podido leer %1$d canales.</string>
+    <string name="feed_empty">Aún no hay vídeos recientes.</string>
+</resources>
