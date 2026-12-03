@@ -15,6 +15,8 @@ object UiPrefs {
     private const val KEY_TAB = "default_tab"
     private const val KEY_CLEAR = "clear_downloads_on_close"
     private const val KEY_RESUME = "resume_enabled"
+    private const val KEY_MAX_LENGTH = "max_length_minutes"
+    private const val KEY_HIDE_LONG = "hide_long_in_search"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -38,5 +40,19 @@ object UiPrefs {
 
     fun saveResumeEnabled(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_RESUME, value).apply()
+    }
+
+    /** Longest track (minutes) the app adds to the queue by itself; 0 means no limit. */
+    fun maxLengthMinutes(context: Context): Int = prefs(context).getInt(KEY_MAX_LENGTH, 0)
+
+    fun saveMaxLengthMinutes(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_MAX_LENGTH, value).apply()
+    }
+
+    /** Whether the same limit also hides long videos in the search results. */
+    fun hideLongInSearch(context: Context): Boolean = prefs(context).getBoolean(KEY_HIDE_LONG, false)
+
+    fun saveHideLongInSearch(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_HIDE_LONG, value).apply()
     }
 }

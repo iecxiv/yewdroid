@@ -31,7 +31,10 @@ object NativePlayback {
         if (at < 0) return
         tailJob?.cancel()
         val gen = ++generation
-        queue = if (mode == NativeMode.REST) videos.drop(at) else listOf(videos[at])
+        val limit = LengthFilter.maxSec()
+        // The track tapped always plays; the ones that follow respect the length limit, if there is one.
+        queue = if (mode == NativeMode.REST) listOf(videos[at]) + videos.drop(at + 1).filter { LengthFilter.allowed(it, limit) }
+            else listOf(videos[at])
         unshuffled = null
         index = 0
         failures = 0
@@ -193,8 +196,10 @@ object NativePlayback {
                 }
                 if (relatedPending) {
                     relatedPending = false
+                    val limit = LengthFilter.maxSec()
                     val extra = stream.related.filter { candidate ->
-                        !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id }
+                        !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id } &&
+                            LengthFilter.allowed(candidate, limit)
                     }.distinctBy { it.id }
                     queue = queue + extra; unshuffled = unshuffled?.plus(extra)
                 }
@@ -213,8 +218,10 @@ object NativePlayback {
                 while (page != null && gen == generation) {
                     val more = NewPipeClient.playlistMore(url, page)
                     if (gen != generation) return@launch
+                    val limit = LengthFilter.maxSec()
                     val extra = more.items.filter { candidate ->
-                        !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id }
+                        !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id } &&
+                            LengthFilter.allowed(candidate, limit)
                     }.distinctBy { it.id }
                     if (extra.isNotEmpty()) { queue = queue + extra; unshuffled = unshuffled?.plus(extra); publishQueue() }
                     page = more.next

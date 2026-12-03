@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lenfilter_section">Track length</string>
+    <string name="lenfilter_desc">Leaves out long tracks and live streams from the suggestions and from the rest of the page that are added to the queue. The track you tap always plays.</string>
+    <string name="lenfilter_off">No limit</string>
+    <string name="lenfilter_minutes">Up to %1$d minutes</string>
+    <string name="lenfilter_search">Hide them in search results too</string>
+    <string name="lenfilter_search_desc">Needs a limit. Long videos and live streams do not appear in the results.</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lenfilter_section">Duraci&#243;n de las pistas</string>
+    <string name="lenfilter_desc">Deja fuera las pistas largas y los directos de las sugerencias y del resto de la p&#225;gina que se a&#241;aden a la cola. La pista que tocas siempre se reproduce.</string>
+    <string name="lenfilter_off">Sin l&#237;mite</string>
+    <string name="lenfilter_minutes">Hasta %1$d minutos</string>
+    <string name="lenfilter_search">Ocultarlas tambi&#233;n en los resultados de b&#250;squeda</string>
+    <string name="lenfilter_search_desc">Necesita un l&#237;mite. Los v&#237;deos largos y los directos no aparecen en los resultados.</string>
+</resources>
