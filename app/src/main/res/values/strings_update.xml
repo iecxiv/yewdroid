@@ -18,4 +18,10 @@
     <string name="update_later">Later</string>
     <string name="update_prompt_title">New version %1$s</string>
     <string name="update_prompt_text">A new version of YewDroid is available.</string>
+    <string name="update_wifi_only">Connect to Wi-Fi, or turn off the Wi-Fi only option in Settings.</string>
+    <string name="net_section">Network</string>
+    <string name="net_suggestions">YouTube search suggestions</string>
+    <string name="net_suggestions_desc">Sends what you type to YouTube while you type, to suggest searches.</string>
+    <string name="net_update_wifi">App updates on Wi-Fi only</string>
+    <string name="net_update_wifi_desc">Avoids using mobile data to download the app update (about 90 MB).</string>
 </resources>
