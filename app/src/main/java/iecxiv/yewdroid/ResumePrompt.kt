@@ -40,7 +40,12 @@ fun ResumePrompt() {
     LaunchedEffect(Unit) {
         if (!ResumeGate.checked) {
             ResumeGate.checked = true
-            if (!TerminalHub.playing.value) saved = TerminalHub.loadResume(ctx)
+            if (!UiPrefs.resumeEnabled(ctx)) {
+                // The user turned it off in Settings: nothing is offered and what was kept is dropped.
+                TerminalHub.clearResume(ctx)
+            } else if (!TerminalHub.playing.value) {
+                saved = TerminalHub.loadResume(ctx)
+            }
         }
     }
     val pending = saved

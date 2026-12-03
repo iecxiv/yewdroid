@@ -14,6 +14,7 @@ object UiPrefs {
     private const val FILE = "yewdroid_ui"
     private const val KEY_TAB = "default_tab"
     private const val KEY_CLEAR = "clear_downloads_on_close"
+    private const val KEY_RESUME = "resume_enabled"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -30,5 +31,12 @@ object UiPrefs {
 
     fun saveClearDownloadsOnClose(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_CLEAR, value).apply()
+    }
+
+    /** Whether the app offers to continue the last queue when it opens. On unless the user turns it off. */
+    fun resumeEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_RESUME, true)
+
+    fun saveResumeEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_RESUME, value).apply()
     }
 }
