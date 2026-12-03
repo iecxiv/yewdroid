@@ -61,6 +61,9 @@ private val STARTUP_TABS = listOf(
     "subscriptions" to R.string.ns_tab_subscriptions
 )
 
+/** Longest track choices (minutes) for the length limit; 0 is no limit. */
+private val LENGTH_CHOICES = listOf(0, 10, 15, 20, 30)
+
 /** Guidance points shown before the user picks a cookies file. */
 private val COOKIES_GUIDE = listOf(
     R.string.cookies_info_1,
@@ -207,6 +210,8 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
     var startupTab by remember { mutableStateOf(UiPrefs.defaultTab(ctx)) }
     var clearDownloads by remember { mutableStateOf(UiPrefs.clearDownloadsOnClose(ctx)) }
     var resumeOn by remember { mutableStateOf(UiPrefs.resumeEnabled(ctx)) }
+    var maxMinutes by remember { mutableStateOf(UiPrefs.maxLengthMinutes(ctx)) }
+    var hideInSearch by remember { mutableStateOf(UiPrefs.hideLongInSearch(ctx)) }
     var cookiesSaved by remember { mutableStateOf(cookiesFile(ctx).isFile) }
     var cookiesInvalid by remember { mutableStateOf(false) }
     var cookiesGuide by remember { mutableStateOf(false) }
@@ -362,6 +367,63 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
                 }
             }
 
+            SettingsSection(stringResource(R.string.lenfilter_section)) {
+                Text(stringResource(R.string.lenfilter_desc), style = note)
+                LENGTH_CHOICES.forEach { minutes ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .selectable(
+                                selected = maxMinutes == minutes,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    maxMinutes = minutes
+                                    UiPrefs.saveMaxLengthMinutes(ctx, minutes)
+                                }
+                            )
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = maxMinutes == minutes,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(selectedColor = ACCENT, unselectedColor = FG)
+                        )
+                        Text(
+                            if (minutes == 0) stringResource(R.string.lenfilter_off)
+                            else stringResource(R.string.lenfilter_minutes, minutes),
+                            style = body,
+                            modifier = Modifier.padding(start = 12.dp)
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            hideInSearch = !hideInSearch
+                            UiPrefs.saveHideLongInSearch(ctx, hideInSearch)
+                        }
+                        .padding(top = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.lenfilter_search), style = body)
+                        Text(stringResource(R.string.lenfilter_search_desc), style = note)
+                    }
+                    Switch(
+                        checked = hideInSearch,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = BG,
+                            checkedTrackColor = ACCENT,
+                            checkedBorderColor = ACCENT,
+                            uncheckedThumbColor = FG,
+                            uncheckedTrackColor = Color(0xFF2A2A2A),
+                            uncheckedBorderColor = Color(0xFF555555)
+                        )
+                    )
+                }
+            }
+
             SettingsSection(stringResource(R.string.settings_permissions_section)) {
                 PermissionRow(
                     stringResource(R.string.permission_notifications),
@@ -385,6 +447,8 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
                 startupTab = UiPrefs.defaultTab(ctx)
                 clearDownloads = UiPrefs.clearDownloadsOnClose(ctx)
                 resumeOn = UiPrefs.resumeEnabled(ctx)
+                maxMinutes = UiPrefs.maxLengthMinutes(ctx)
+                hideInSearch = UiPrefs.hideLongInSearch(ctx)
                 changes++
             }
 
