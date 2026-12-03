@@ -86,11 +86,11 @@ object NewPipeClient {
         init()
         val extractor = searchExtractor(query, filter)
         extractor.fetchPage()
-        toPage(extractor.initialPage)
+        LengthFilter.forSearch(toPage(extractor.initialPage))
     }
     suspend fun searchMore(query: String, next: Page, filter: String = "all"): NpPage = withContext(Dispatchers.IO) {
         init()
-        toPage(searchExtractor(query, filter).getPage(next))
+        LengthFilter.forSearch(toPage(searchExtractor(query, filter).getPage(next)))
     }
     private fun searchExtractor(query: String, filter: String) =
         if (filter == "all") ServiceList.YouTube.getSearchExtractor(query)
