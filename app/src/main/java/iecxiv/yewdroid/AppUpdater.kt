@@ -2,6 +2,7 @@ package iecxiv.yewdroid
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -55,8 +57,8 @@ private val ERROR = Color(0xFFE06C75)
 
 enum class UpdateStatus { IDLE, UP_TO_DATE, AVAILABLE, ERROR }
 
-/** The newest GitHub release that has an APK: its tag, the APK's download URL, size and SHA-256 when GitHub gives it. */
-class UpdateRelease(val tag: String, val apkUrl: String, val sha256: String?, val size: Long)
+/** The newest GitHub release that has an APK: its tag, the APK's download URL, size, SHA-256 when GitHub gives it, and its notes. */
+class UpdateRelease(val tag: String, val apkUrl: String, val sha256: String?, val size: Long, val notes: String)
 
 /**
  * Looks for a newer release of the app in the GitHub repository, downloads its APK and hands it to the
@@ -95,6 +97,19 @@ object AppUpdater {
         prefs(ctx).edit().putBoolean("auto", on).apply()
     }
 
+    /** Whether the APK may only be downloaded on an unmetered network such as Wi-Fi (on by default). */
+    fun wifiOnly(ctx: Context): Boolean = prefs(ctx).getBoolean("wifi_only", true)
+
+    fun setWifiOnly(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("wifi_only", on).apply()
+    }
+
+    private fun onMeteredNetwork(ctx: Context): Boolean = try {
+        ctx.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+    } catch (_: Exception) {
+        false
+    }
+
     fun installedVersion(ctx: Context): String = try {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty()
     } catch (_: Exception) {
@@ -125,6 +140,9 @@ object AppUpdater {
             if (connection.responseCode != 200) throw IOException("GitHub HTTP ${connection.responseCode}")
             val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             val tag = json.optString("tag_name")
+            val notes = json.optString("body").lineSequence()
+                .filterNot { it.trimStart().startsWith("**Full Changelog**") }
+                .joinToString("\n").trim().take(600)
             val assets = json.optJSONArray("assets")
             var chosen: JSONObject? = null
             if (assets != null) {
@@ -136,7 +154,7 @@ object AppUpdater {
             }
             val apk = chosen ?: throw IOException("The latest release has no APK")
             val digest = apk.optString("digest").removePrefix("sha256:").takeIf { it.length == 64 }
-            return UpdateRelease(tag, apk.getString("browser_download_url"), digest?.lowercase(), apk.optLong("size"))
+            return UpdateRelease(tag, apk.getString("browser_download_url"), digest?.lowercase(), apk.optLong("size"), notes)
         } finally {
             connection.disconnect()
         }
@@ -227,6 +245,11 @@ object AppUpdater {
         val target = release ?: return
         if (progress >= 0 || checking) return
         val app = ctx.applicationContext
+        if (wifiOnly(app) && onMeteredNetwork(app)) {
+            error = app.getString(R.string.update_wifi_only)
+            status = UpdateStatus.ERROR
+            return
+        }
         error = null
         permissionNeeded = false
         downloaded = null
@@ -392,6 +415,15 @@ fun UpdatePrompt() {
         text = {
             Column {
                 Text(stringResource(R.string.update_prompt_text), style = body)
+                if (release.notes.isNotBlank()) {
+                    Text(
+                        release.notes,
+                        style = body.copy(fontSize = 12.sp, color = Color.Gray),
+                        maxLines = 10,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
                 if (downloading) {
                     Spacer(Modifier.height(12.dp))
                     LinearProgressIndicator(progress = { progress / 100f }, color = ACCENT, modifier = Modifier.fillMaxWidth())

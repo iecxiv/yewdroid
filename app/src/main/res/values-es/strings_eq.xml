@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_equalizer">Ecualizador</string>
+    <string name="player_drag">Arrastrar para reordenar</string>
+    <string name="eq_title">Ecualizador</string>
+    <string name="eq_enabled">Ecualizador activado</string>
+    <string name="eq_unavailable">El ecualizador no est&#225; disponible en este dispositivo.</string>
+    <string name="eq_close">Cerrar</string>
+</resources>

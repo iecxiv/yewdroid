@@ -14,15 +14,21 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Longest the "getting the video" notice stays up when nothing ends it (ms): the first extraction can take a while. */
 private const val PLAY_PENDING_MS = 45_000L
+
+/** What was playing when the app was left: the queue, the track in it and the second reached. */
+class ResumeState(val items: List<NpItem>, val index: Int, val positionMs: Long)
 
 /**
  * What the screens and the media service share about playback: the player, what is playing, the queue shown, shuffle
@@ -43,6 +49,10 @@ object TerminalHub {
     val shuffle = MutableStateFlow(false)
     /** Repeat chosen in the player: 0 = off, 1 = the list, 2 = the current track. */
     val repeat = MutableStateFlow(0)
+    /** Playback speed chosen in the player (1.0 is normal); it is kept between runs. */
+    val speed = MutableStateFlow(1f)
+    /** When the sleep timer pauses playback (epoch ms), or 0 when it is off. */
+    val sleepAt = MutableStateFlow(0L)
     /**
      * True while the video of a track is being found, whatever started the wait: a tap on a result, next,
      * previous, a tap in the queue, the automatic advance at the end of a track, or a restart after a
@@ -73,6 +83,8 @@ object TerminalHub {
     /** True while the video is shown in the mini player, where it does not keep the screen on. */
     private var miniVideo = false
     private var started = false
+    private var sleepJob: Job? = null
+    private var saveTicks = 0
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
@@ -112,12 +124,15 @@ object TerminalHub {
     fun registerPlayer(p: ExoPlayer) {
         exo = p
         p.addListener(listener)
+        p.setPlaybackSpeed(speed.value)
+        DownloadHub.appContext?.let { AudioEq.attach(it, p.audioSessionId) }
         surface?.let { p.setVideoSurfaceView(it) }
     }
 
     fun unregisterPlayer() {
         exo?.removeListener(listener)
         exo = null
+        AudioEq.release()
     }
 
     /**
@@ -195,6 +210,8 @@ object TerminalHub {
         if (started) return
         started = true
         appContext = ctx.applicationContext
+        speed.value = ctx.applicationContext.getSharedPreferences("yewdroid_player", Context.MODE_PRIVATE)
+            .getFloat("speed", 1f)
         scope.launch { tick() }
     }
 
@@ -207,6 +224,8 @@ object TerminalHub {
                 }
                 positionMs.value = posMs
                 durationMs.value = if (durMs == C.TIME_UNSET || durMs < 0) 0L else durMs
+                saveTicks++
+                if (saveTicks % 5 == 0) saveResume()
             }
             applyVideoSetting()
         }
@@ -256,6 +275,74 @@ object TerminalHub {
         main.post { NativePlayback.onModeChanged() }
     }
 
+    /** Sets the playback speed and keeps it for the next runs. */
+    fun setSpeed(value: Float) {
+        speed.value = value
+        appContext?.getSharedPreferences("yewdroid_player", Context.MODE_PRIVATE)?.edit()?.putFloat("speed", value)?.apply()
+        main.post { exo?.setPlaybackSpeed(value) }
+    }
+
+    /** Goes to the next speed of 0.75, 1, 1.25, 1.5 and 2, and back to 0.75 after 2. */
+    fun cycleSpeed() {
+        val steps = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+        setSpeed(steps.firstOrNull { it > speed.value + 0.01f } ?: steps.first())
+    }
+
+    /** Pauses playback after [minutes]; 0 turns the timer off. Pausing keeps the queue, so it can be resumed. */
+    fun setSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) {
+            sleepAt.value = 0L
+            return
+        }
+        sleepAt.value = System.currentTimeMillis() + minutes * 60_000L
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            sleepAt.value = 0L
+            main.post { exo?.playWhenReady = false }
+        }
+    }
+
+    private fun resumePrefs(ctx: Context? = appContext) = ctx?.getSharedPreferences("yewdroid_player", Context.MODE_PRIVATE)
+
+    /** Keeps the queue, the track and the second reached, so the app can offer to continue next time. */
+    private fun saveResume() {
+        val prefs = resumePrefs() ?: return
+        val state = _queue.value
+        if (state.items.isEmpty() || state.index !in state.items.indices) return
+        val from = (state.index - 20).coerceAtLeast(0)
+        val array = JSONArray()
+        for (item in state.items.drop(from).take(300)) {
+            array.put(
+                JSONObject().put("id", item.id).put("title", item.title)
+                    .put("author", item.author).put("len", item.lengthSec)
+            )
+        }
+        val json = JSONObject().put("items", array).put("index", state.index - from).put("pos", positionMs.value)
+        prefs.edit().putString("resume", json.toString()).apply()
+    }
+
+    /** What was playing last time, or null when nothing was kept or it cannot be read. */
+    fun loadResume(ctx: Context): ResumeState? {
+        val raw = resumePrefs(ctx.applicationContext)?.getString("resume", null) ?: return null
+        return try {
+            val json = JSONObject(raw)
+            val array = json.getJSONArray("items")
+            val items = (0 until array.length()).map { i ->
+                val o = array.getJSONObject(i)
+                NpItem(o.getString("id"), o.optString("title"), o.optString("author"), o.optInt("len"))
+            }
+            val index = json.optInt("index")
+            if (index in items.indices) ResumeState(items, index, json.optLong("pos")) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun clearResume(ctx: Context) {
+        resumePrefs(ctx.applicationContext)?.edit()?.remove("resume")?.apply()
+    }
+
     /**
      * Starts a track of the queue: sets what the screens show and gives the stream to the player. [startMs] is where
      * to begin (a track started again after a setting changed resumes there).
@@ -278,6 +365,7 @@ object TerminalHub {
                 val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist).build()
                 p.repeatMode = Player.REPEAT_MODE_OFF
                 p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), startMs)
+                p.setPlaybackSpeed(speed.value)
                 p.prepare()
                 p.play()
             }
@@ -302,6 +390,8 @@ object TerminalHub {
         durationMs.value = 0L
         _queue.value = QueueState()
         pendingIndex.value = null
+        sleepJob?.cancel()
+        sleepAt.value = 0L
         main.post {
             exo?.stop()
             exo?.clearMediaItems()

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="startup_resume">Continuar donde lo dej&#233;</string>
+    <string name="startup_resume_desc">Al abrir la app, ofrece continuar la última cola desde donde se qued&#243;.</string>
+</resources>

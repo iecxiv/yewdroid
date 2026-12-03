@@ -1,5 +1,6 @@
 package iecxiv.yewdroid
 
+import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,6 +17,15 @@ object SearchSuggestions {
     private const val MAX_HISTORY = 5
     private const val MAX_TOTAL = 10
 
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("yewdroid_search", Context.MODE_PRIVATE)
+
+    /** Whether what is typed may be sent to YouTube to get suggestions (on by default). */
+    fun enabled(ctx: Context): Boolean = prefs(ctx).getBoolean("suggestions", true)
+
+    fun setEnabled(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean("suggestions", on).apply()
+    }
+
     /** Earlier searches first (most recent first, at most [MAX_HISTORY]), then YouTube's, without repeats. */
     fun merge(history: List<String>, remote: List<String>): List<Entry> {
         val seen = HashSet<String>()
@@ -30,8 +40,10 @@ object SearchSuggestions {
         return result
     }
 
-    /** YouTube's suggestions for [query]; empty when the request fails (offline, blocked...). */
+    /** YouTube's suggestions for [query]; empty when switched off in Settings or when the request fails. */
     suspend fun fetch(query: String): List<String> = withContext(Dispatchers.IO) {
+        val app = DownloadHub.appContext
+        if (app != null && !enabled(app)) return@withContext emptyList<String>()
         try {
             val url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=" +
                 Locale.getDefault().language + "&q=" + URLEncoder.encode(query, "UTF-8")

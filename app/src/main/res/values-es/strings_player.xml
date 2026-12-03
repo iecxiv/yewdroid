@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_speed">Velocidad de reproducción</string>
+    <string name="player_sleep">Temporizador de apagado</string>
+    <string name="player_sleep_off">Desactivado</string>
+    <string name="player_sleep_minutes">%1$d min</string>
+    <string name="player_queue_next">Reproducir a continuación</string>
+    <string name="player_queue_remove">Quitar de la cola</string>
+    <string name="resume_title">¿Continuar donde lo dejaste?</string>
+    <string name="resume_text">%1$s (%2$s)</string>
+    <string name="resume_continue">Continuar</string>
+    <string name="resume_no">No</string>
+    <string name="net_downloads_wifi">Descargas solo con Wi-Fi</string>
+    <string name="net_downloads_wifi_desc">No inicia descargas con datos móviles.</string>
+    <string name="net_downloads_wifi_only">Las descargas solo se permiten con Wi-Fi. Conéctate a una red Wi-Fi o desactiva la opción en Ajustes.</string>
+</resources>

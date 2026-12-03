@@ -206,6 +206,7 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
     var appLanguage by remember { mutableStateOf(AppLanguage.saved(ctx)) }
     var startupTab by remember { mutableStateOf(UiPrefs.defaultTab(ctx)) }
     var clearDownloads by remember { mutableStateOf(UiPrefs.clearDownloadsOnClose(ctx)) }
+    var resumeOn by remember { mutableStateOf(UiPrefs.resumeEnabled(ctx)) }
     var cookiesSaved by remember { mutableStateOf(cookiesFile(ctx).isFile) }
     var cookiesInvalid by remember { mutableStateOf(false) }
     var cookiesGuide by remember { mutableStateOf(false) }
@@ -333,6 +334,32 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
                         )
                     )
                 }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            resumeOn = !resumeOn
+                            UiPrefs.saveResumeEnabled(ctx, resumeOn)
+                        }
+                        .padding(top = 4.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.startup_resume), style = body)
+                        Text(stringResource(R.string.startup_resume_desc), style = note)
+                    }
+                    Switch(
+                        checked = resumeOn,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = BG,
+                            checkedTrackColor = ACCENT,
+                            checkedBorderColor = ACCENT,
+                            uncheckedThumbColor = FG,
+                            uncheckedTrackColor = Color(0xFF2A2A2A),
+                            uncheckedBorderColor = Color(0xFF555555)
+                        )
+                    )
+                }
             }
 
             SettingsSection(stringResource(R.string.settings_permissions_section)) {
@@ -357,6 +384,7 @@ private fun SettingsScreen(resumes: Int, onBack: () -> Unit) {
             DataSettings {
                 startupTab = UiPrefs.defaultTab(ctx)
                 clearDownloads = UiPrefs.clearDownloadsOnClose(ctx)
+                resumeOn = UiPrefs.resumeEnabled(ctx)
                 changes++
             }
 

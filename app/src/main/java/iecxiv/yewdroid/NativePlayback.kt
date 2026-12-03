@@ -43,6 +43,66 @@ object NativePlayback {
         if (mode == NativeMode.REST && moreUrl != null && morePage != null) loadTail(moreUrl, morePage, gen)
     }
 
+    /** Plays again a queue kept from the last run: track [at] of [items], from [positionMs]. */
+    fun resume(items: List<NpItem>, at: Int, positionMs: Long) {
+        val videos = items.filter { !it.isPlaylist && it.id.isNotEmpty() }
+        if (at !in videos.indices) return
+        tailJob?.cancel()
+        generation++
+        queue = videos
+        unshuffled = null
+        index = at
+        failures = 0
+        relatedPending = false
+        videoOverride = null
+        publishQueue()
+        start(at, positionMs)
+    }
+
+    /** Takes track [position] out of the queue; the one that is playing stays. */
+    fun removeAt(position: Int) {
+        if (position !in queue.indices || position == index) return
+        val gone = queue[position]
+        queue = queue.filterIndexed { i, _ -> i != position }
+        unshuffled = unshuffled?.let { list ->
+            val at = list.indexOfFirst { it.id == gone.id }
+            if (at >= 0) list.filterIndexed { i, _ -> i != at } else list
+        }
+        if (position < index) index--
+        publishQueue()
+    }
+
+    /** Moves track [position] to just after the one that is playing. */
+    fun playNext(position: Int) {
+        if (position !in queue.indices || position == index) return
+        val item = queue[position]
+        val rest = queue.filterIndexed { i, _ -> i != position }
+        val current = if (position < index) index - 1 else index
+        queue = rest.take(current + 1) + item + rest.drop(current + 1)
+        index = current
+        publishQueue()
+    }
+
+    /**
+     * Moves track [from] to place [to] (dragging in the queue). The track that is playing keeps playing and stays
+     * marked wherever it ends up. A hand-made order replaces the shuffle, so there is no order to go back to.
+     */
+    fun move(from: Int, to: Int) {
+        if (from !in queue.indices || to !in queue.indices || from == to) return
+        val list = queue.toMutableList()
+        val item = list.removeAt(from)
+        list.add(to, item)
+        queue = list
+        unshuffled = null
+        index = when {
+            index == from -> to
+            from < index && to >= index -> index - 1
+            from > index && to <= index -> index + 1
+            else -> index
+        }
+        publishQueue()
+    }
+
     fun control(action: String) { when (action) { "next" -> step(1); "prev" -> step(-1); "stop" -> stop() } }
     fun jumpTo(position: Int) { if (position in queue.indices) start(position) }
 
@@ -56,7 +116,11 @@ object NativePlayback {
             TerminalHub.repeat.value == 2 -> start(index)
             index + 1 < queue.size -> start(index + 1)
             TerminalHub.repeat.value == 1 && queue.isNotEmpty() -> start(0)
-            else -> stop()
+            else -> {
+                // The whole queue was played: there is nothing to continue next time.
+                DownloadHub.appContext?.let { TerminalHub.clearResume(it) }
+                stop()
+            }
         }
     }
     fun onError() { fail() }

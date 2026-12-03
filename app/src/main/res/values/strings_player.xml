@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_speed">Playback speed</string>
+    <string name="player_sleep">Sleep timer</string>
+    <string name="player_sleep_off">Off</string>
+    <string name="player_sleep_minutes">%1$d min</string>
+    <string name="player_queue_next">Play next</string>
+    <string name="player_queue_remove">Remove from queue</string>
+    <string name="resume_title">Continue where you left off?</string>
+    <string name="resume_text">%1$s (%2$s)</string>
+    <string name="resume_continue">Continue</string>
+    <string name="resume_no">No</string>
+    <string name="net_downloads_wifi">Downloads on Wi-Fi only</string>
+    <string name="net_downloads_wifi_desc">Does not start downloads on mobile data.</string>
+    <string name="net_downloads_wifi_only">Downloads are only allowed on Wi-Fi. Connect to Wi-Fi or turn the option off in Settings.</string>
+</resources>

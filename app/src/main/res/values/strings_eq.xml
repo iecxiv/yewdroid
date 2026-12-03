@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_equalizer">Equalizer</string>
+    <string name="player_drag">Drag to reorder</string>
+    <string name="eq_title">Equalizer</string>
+    <string name="eq_enabled">Equalizer on</string>
+    <string name="eq_unavailable">The equalizer is not available on this device.</string>
+    <string name="eq_close">Close</string>
+</resources>
