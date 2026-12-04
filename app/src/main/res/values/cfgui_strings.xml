@@ -13,8 +13,8 @@
     <string name="cfgui_max_res_desc">Highest video height to play.</string>
     <string name="cfgui_order">Result order</string>
     <string name="cfgui_order_desc">How the loaded search results are sorted.</string>
-    <string name="cfgui_columns">Result columns</string>
-    <string name="cfgui_columns_desc">Extra fields in the terminal search results.</string>
+    <string name="cfgui_columns">Result details</string>
+    <string name="cfgui_columns_desc">Extra info shown on each search result.</string>
     <string name="cfgui_show_video">Show video</string>
     <string name="cfgui_show_video_desc">Show the video when playing; audio only if off.</string>
     <string name="cfgui_always_repeat">Always repeat</string>
