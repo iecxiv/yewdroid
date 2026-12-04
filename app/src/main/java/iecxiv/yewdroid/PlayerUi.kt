@@ -43,6 +43,7 @@ private val BG = Color(0xFF0C0C0C)
 private val FG = Color(0xFFDCDFE4)
 private val ACCENT = Color(0xFF98C379)
 private val MUTED = Color(0xFF7F848E)
+private val WARN = Color(0xFFE5C07B)
 
 private fun lengthLabel(seconds: Int): String {
     val hours = seconds / 3600
@@ -65,14 +66,20 @@ private fun artworkBoxModifier(): Modifier {
     return Modifier.heightIn(max = third).aspectRatio(16f / 9f)
 }
 
-/** Title of the track and, under it, the channel or the "getting the video" notice. */
+/** Title of the track and, under it, the channel, the no connection notice or the getting the video notice. */
 @Composable
-private fun TrackTitle(title: String, loadingPlay: Boolean, author: String, titleLines: Int) {
+private fun TrackTitle(title: String, offline: Boolean, loadingPlay: Boolean, author: String, titleLines: Int) {
     Text(
         title, maxLines = titleLines, overflow = TextOverflow.Ellipsis,
         style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, color = Color.White)
     )
-    if (loadingPlay) {
+    if (offline) {
+        // No connection: the queue is kept and the same track is tried again by itself.
+        Text(
+            stringResource(R.string.player_offline),
+            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = WARN)
+        )
+    } else if (loadingPlay) {
         // The next track is being found: say so here too, since this panel covers the client's notice.
         Text(
             stringResource(R.string.client_loading_track),
@@ -134,6 +141,7 @@ fun MiniPlayer(onOpen: () -> Unit) {
     val duration by TerminalHub.durationMs.collectAsState()
     val queue by TerminalHub.queue.collectAsState()
     val loadingPlay by TerminalHub.loadingPlay.collectAsState()
+    val offline by TerminalHub.offline.collectAsState()
     val current = queue.items.getOrNull(queue.index)
     val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Column(Modifier.fillMaxWidth().background(Color(0xFF151515)).clickable(onClick = onOpen)) {
@@ -167,7 +175,14 @@ fun MiniPlayer(onOpen: () -> Unit) {
                     title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = FG)
                 )
-                if (loadingPlay) {
+                if (offline) {
+                    // No connection: the queue is kept and the track is tried again by itself.
+                    Text(
+                        stringResource(R.string.player_offline),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = WARN)
+                    )
+                } else if (loadingPlay) {
                     // The next track is being found: the line under the title says so.
                     Text(
                         stringResource(R.string.client_loading_track),
@@ -213,6 +228,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
     val queue by TerminalHub.queue.collectAsState()
     val pendingIndex by TerminalHub.pendingIndex.collectAsState()
     val loadingPlay by TerminalHub.loadingPlay.collectAsState()
+    val offline by TerminalHub.offline.collectAsState()
     val shuffle by TerminalHub.shuffle.collectAsState()
     val repeat by TerminalHub.repeat.collectAsState()
     val speed by TerminalHub.speed.collectAsState()
@@ -272,7 +288,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 Column(
                     Modifier.weight(1f).padding(start = 12.dp).onSizeChanged { blockHeight = it.height }
                 ) {
-                    TrackTitle(title, loadingPlay, author, titleLines = 1)
+                    TrackTitle(title, offline, loadingPlay, author, titleLines = 1)
                     SeekBar(Modifier.fillMaxWidth())
                     TransportControls(audioOn)
                 }
@@ -288,7 +304,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 } else {
                     Spacer(Modifier.height(8.dp))
                 }
-                TrackTitle(title, loadingPlay, author, titleLines = 2)
+                TrackTitle(title, offline, loadingPlay, author, titleLines = 2)
             }
             SeekBar(Modifier.fillMaxWidth())
             TransportControls(audioOn)
