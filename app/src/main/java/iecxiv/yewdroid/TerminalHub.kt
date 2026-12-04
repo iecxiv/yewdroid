@@ -60,6 +60,11 @@ object TerminalHub {
      */
     val loadingPlay = MutableStateFlow(false)
     /**
+     * True while the queue waits for the connection to come back: the same track is tried again by itself, so the
+     * screens say there is no connection instead of "Getting the video".
+     */
+    val offline = MutableStateFlow(false)
+    /**
      * Queue entry the user just chose (next, previous or a tap in the queue) while its video is still being
      * found, so the queue can mark it at once. Null when nothing is pending; cleared when a track starts.
      */
@@ -115,7 +120,16 @@ object TerminalHub {
 
         override fun onPlayerError(error: PlaybackException) {
             onWrite("[player] ${error.errorCodeName}")
-            if (playing.value) NativePlayback.onError()
+            if (!playing.value) return
+            val lostNetwork = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                appContext?.let { !NetworkWatcher.isOnline(it) } == true
+            if (lostNetwork) {
+                // The track is tried again from where it stopped once the connection is back; the queue stays.
+                NativePlayback.onNetworkError(exo?.currentPosition ?: positionMs.value)
+            } else {
+                NativePlayback.onError()
+            }
         }
     }
 
@@ -349,6 +363,7 @@ object TerminalHub {
      */
     fun playNative(url: String, title: String, artist: String, video: Boolean, startMs: Long = 0L) {
         loadingPlay.value = false
+        offline.value = false
         resumeOnForeground = false
         sounded = false
         nowPlaying.value = title
@@ -382,6 +397,7 @@ object TerminalHub {
     /** The queue ended or was stopped: nothing plays and nothing is pending any more. */
     fun stopNative() {
         loadingPlay.value = false
+        offline.value = false
         resumeOnForeground = false
         playing.value = false
         nowPlaying.value = ""
