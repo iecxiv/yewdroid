@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.io.File
 
 private val RESOLUTIONS = listOf(360, 480, 720, 1080, 1440, 2160)
-private val COLUMN_NAMES = listOf("views", "comments", "rating", "date", "time", "user", "likes", "dislikes", "category", "ytid")
+private val COLUMN_NAMES = listOf("views", "date", "time", "user")
 
 /**
  * The app's options, kept in native-settings.json. The first time (no such file) they are taken from the files the
@@ -127,15 +127,34 @@ object NativeSettingsStore {
             ConfigOption("VIDEO_FORMAT", "choice", false, text("VIDEO_FORMAT", "auto"), listOf("auto", "webm", "mp4", "3gp")),
             ConfigOption("MAX_RES", "choice", false, maxRes.toString(),
                 (RESOLUTIONS + maxRes).distinct().sorted().map { it.toString() }),
-            ConfigOption("ORDER", "choice", false, text("ORDER", "relevance"),
-                listOf("relevance", "date", "views", "rating", "title")),
-            ConfigOption("COLUMNS", "columns", false, text("COLUMNS", "date user"), COLUMN_NAMES),
+            normalize(ConfigOption("ORDER", "choice", false, text("ORDER", "relevance"),
+                listOf("relevance", "date", "views", "rating", "title"))),
+            normalize(ConfigOption("COLUMNS", "columns", false, text("COLUMNS", "date user"), COLUMN_NAMES)),
             ConfigOption("SHOW_VIDEO", "bool", flag("SHOW_VIDEO", true), "", emptyList()),
             ConfigOption("ALWAYS_REPEAT", "bool", flag("ALWAYS_REPEAT", false), "", emptyList()),
             ConfigOption("HISTORY", "bool", flag("HISTORY", true), "", emptyList())
         )
         built.forEach(::check)
         return built
+    }
+
+    /**
+     * Drops what the app cannot offer. Sorting by rating is not possible, so a saved rating order becomes relevance.
+     * The result details are only views, date, time and user, the fields a result has: the other names that yewtube
+     * had are removed from the choices and from the saved value.
+     */
+    private fun normalize(option: ConfigOption): ConfigOption {
+        if (option.key == "ORDER") {
+            return option.copy(
+                value = if (option.value == "rating") "relevance" else option.value,
+                options = option.options.filter { it != "rating" }
+            )
+        }
+        if (option.key == "COLUMNS") {
+            val kept = option.value.split(' ').filter { it.substringBefore(":").trim().lowercase() in COLUMN_NAMES }
+            return option.copy(value = kept.joinToString(" "), options = COLUMN_NAMES)
+        }
+        return option
     }
 
     private fun fromLegacy(files: File): List<ConfigOption> {
@@ -167,7 +186,7 @@ object NativeSettingsStore {
             require(kind in setOf("bool", "choice", "columns"))
             val values = item.getJSONArray("options")
             val choices = List(values.length()) { values.getString(it) }
-            val option = ConfigOption(key, kind, item.getBoolean("flag"), item.getString("value"), choices)
+            val option = normalize(ConfigOption(key, kind, item.getBoolean("flag"), item.getString("value"), choices))
             check(option)
             found += option
         }

@@ -13,8 +13,8 @@
     <string name="cfgui_max_res_desc">Altura máxima del vídeo al reproducir.</string>
     <string name="cfgui_order">Orden de resultados</string>
     <string name="cfgui_order_desc">Cómo se ordenan los resultados de búsqueda cargados.</string>
-    <string name="cfgui_columns">Columnas de resultados</string>
-    <string name="cfgui_columns_desc">Campos extra en los resultados de la terminal.</string>
+    <string name="cfgui_columns">Datos de cada resultado</string>
+    <string name="cfgui_columns_desc">Información extra que se muestra en cada resultado de búsqueda.</string>
     <string name="cfgui_show_video">Mostrar vídeo</string>
     <string name="cfgui_show_video_desc">Muestra el vídeo al reproducir; solo audio si está desactivado.</string>
     <string name="cfgui_always_repeat">Repetir siempre</string>

@@ -138,7 +138,7 @@ internal fun ConfigSettings(resumes: Int) {
                 }
             }
         }
-        Text("Orden: ordena los resultados ya cargados. «date» es aproximado y «rating» no está disponible.", color = Color.Gray)
+        Text("Orden: ordena los resultados ya cargados. «date» es aproximado.", color = Color.Gray)
         TextButton(onClick = { confirmReset = true }, enabled = options != null && encoder != null) { Text("Restablecer ajustes") }
     }
     encoder?.let { current ->
