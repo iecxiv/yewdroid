@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.io.File
 
 private val RESOLUTIONS = listOf(360, 480, 720, 1080, 1440, 2160)
-private val COLUMN_NAMES = listOf("views", "comments", "rating", "date", "time", "user", "likes", "dislikes", "category", "ytid")
+private val COLUMN_NAMES = listOf("views", "date", "time", "user")
 
 /**
  * The app's options, kept in native-settings.json. The first time (no such file) they are taken from the files the
@@ -129,7 +129,7 @@ object NativeSettingsStore {
                 (RESOLUTIONS + maxRes).distinct().sorted().map { it.toString() }),
             normalize(ConfigOption("ORDER", "choice", false, text("ORDER", "relevance"),
                 listOf("relevance", "date", "views", "rating", "title"))),
-            ConfigOption("COLUMNS", "columns", false, text("COLUMNS", "date user"), COLUMN_NAMES),
+            normalize(ConfigOption("COLUMNS", "columns", false, text("COLUMNS", "date user"), COLUMN_NAMES)),
             ConfigOption("SHOW_VIDEO", "bool", flag("SHOW_VIDEO", true), "", emptyList()),
             ConfigOption("ALWAYS_REPEAT", "bool", flag("ALWAYS_REPEAT", false), "", emptyList()),
             ConfigOption("HISTORY", "bool", flag("HISTORY", true), "", emptyList())
@@ -139,15 +139,22 @@ object NativeSettingsStore {
     }
 
     /**
-     * Sorting by rating is not possible (the search results carry no rating), so it is not offered. A file or a
-     * yewtube config that still has it loses it from the choices, and a saved rating order becomes relevance.
+     * Drops what the app cannot offer. Sorting by rating is not possible, so a saved rating order becomes relevance.
+     * The result details are only views, date, time and user, the fields a result has: the other names that yewtube
+     * had are removed from the choices and from the saved value.
      */
     private fun normalize(option: ConfigOption): ConfigOption {
-        if (option.key != "ORDER") return option
-        return option.copy(
-            value = if (option.value == "rating") "relevance" else option.value,
-            options = option.options.filter { it != "rating" }
-        )
+        if (option.key == "ORDER") {
+            return option.copy(
+                value = if (option.value == "rating") "relevance" else option.value,
+                options = option.options.filter { it != "rating" }
+            )
+        }
+        if (option.key == "COLUMNS") {
+            val kept = option.value.split(' ').filter { it.substringBefore(":").trim().lowercase() in COLUMN_NAMES }
+            return option.copy(value = kept.joinToString(" "), options = COLUMN_NAMES)
+        }
+        return option
     }
 
     private fun fromLegacy(files: File): List<ConfigOption> {
