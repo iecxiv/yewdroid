@@ -23,6 +23,7 @@ object NativePlayback {
     private var videoOverride: Boolean? = null
     private var job: Job? = null
     private var tailJob: Job? = null
+    private var retryJob: Job? = null
 
     fun play(items: List<NpItem>, tapped: NpItem, mode: NativeMode, video: Boolean? = null,
         moreUrl: String? = null, morePage: Page? = null) {
@@ -127,13 +128,24 @@ object NativePlayback {
         }
     }
     fun onError() { fail() }
+
+    /**
+     * The connection was lost while the track at [positionMs] was playing: the queue stays, and the same track is
+     * tried again from that second, as soon as the network is back.
+     */
+    fun onNetworkError(positionMs: Long) {
+        if (index !in queue.indices) return
+        job?.cancel()
+        token++
+        scheduleRetry(index, positionMs, 0)
+    }
     fun onModeChanged() {
         if (queue.isEmpty()) return
         if (TerminalHub.shuffle.value) shuffleRest() else restoreOrder()
         publishQueue()
     }
     fun reset() {
-        job?.cancel(); tailJob?.cancel(); token++; generation++
+        job?.cancel(); tailJob?.cancel(); retryJob?.cancel(); retryJob = null; token++; generation++
         queue = emptyList(); unshuffled = null; relatedPending = false; videoOverride = null
     }
     private fun stop() { reset(); TerminalHub.stopNative() }
@@ -147,12 +159,32 @@ object NativePlayback {
         start(target)
     }
 
-    private fun start(position: Int, resumeMs: Long = 0L) {
+    /**
+     * Waits (until the network is back, or for the backoff time) and then tries track [position] again. The queue
+     * is not touched and nothing counts as a failure. [attempt] is how many times it was tried already.
+     */
+    private fun scheduleRetry(position: Int, resumeMs: Long, attempt: Int) {
+        TerminalHub.offline.value = true
+        TerminalHub.loadingPlay.value = false
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            val ctx = DownloadHub.appContext
+            val wait = NetworkWatcher.retryMillis(attempt)
+            if (ctx != null) NetworkWatcher.waitBeforeRetry(ctx, wait) else kotlinx.coroutines.delay(wait)
+            retryJob = null
+            if (position in queue.indices) start(position, resumeMs, attempt + 1)
+        }
+    }
+
+    private fun start(position: Int, resumeMs: Long = 0L, attempt: Int = 0) {
         if (position !in queue.indices) { stop(); return }
         index = position
         val item = queue[position]
         val ticket = ++token
+        retryJob?.cancel()
+        retryJob = null
         job?.cancel()
+        if (attempt == 0) TerminalHub.offline.value = false
         TerminalHub.loadingPlay.value = true
         TerminalHub.pendingIndex.value = position
         val forced = videoOverride
@@ -206,7 +238,16 @@ object NativePlayback {
                 publishQueue()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                if (ticket == token) { TerminalHub.onWrite("[player] ${failure.message}"); fail() }
+                if (ticket == token) {
+                    TerminalHub.onWrite("[player] ${failure.message}")
+                    val ctx = DownloadHub.appContext
+                    // No connection: the queue stays and the same track is tried again, however long it takes.
+                    if (ctx != null && NetworkWatcher.isNetworkFailure(ctx, failure, attempt)) {
+                        scheduleRetry(position, resumeMs, attempt)
+                    } else {
+                        fail()
+                    }
+                }
             }
         }
     }
@@ -214,9 +255,21 @@ object NativePlayback {
     private fun loadTail(url: String, first: Page, gen: Int) {
         tailJob = scope.launch {
             var page: Page? = first
+            var attempt = 0
             try {
                 while (page != null && gen == generation) {
-                    val more = NewPipeClient.playlistMore(url, page)
+                    val more = try {
+                        NewPipeClient.playlistMore(url, page)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        val ctx = DownloadHub.appContext
+                        if (ctx == null || !NetworkWatcher.isNetworkFailure(ctx, failure, attempt)) throw failure
+                        NetworkWatcher.waitBeforeRetry(ctx, NetworkWatcher.retryMillis(attempt))
+                        attempt++
+                        continue
+                    }
+                    attempt = 0
                     if (gen != generation) return@launch
                     val limit = LengthFilter.maxSec()
                     val extra = more.items.filter { candidate ->
