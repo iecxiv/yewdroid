@@ -229,10 +229,17 @@ object NativePlayback {
                 if (relatedPending) {
                     relatedPending = false
                     val limit = LengthFilter.maxSec()
-                    val extra = stream.related.filter { candidate ->
+                    fun usable(list: List<NpItem>) = list.filter { candidate ->
                         !candidate.isPlaylist && candidate.id.isNotEmpty() && queue.none { it.id == candidate.id } &&
                             LengthFilter.allowed(candidate, limit)
                     }.distinctBy { it.id }
+                    var extra = usable(stream.related)
+                    if (extra.isEmpty()) {
+                        // YouTube gave no related videos for this one: use its mix instead.
+                        val mix = mixFor(item.id)
+                        if (ticket != token) return@launch
+                        extra = usable(mix)
+                    }
                     queue = queue + extra; unshuffled = unshuffled?.plus(extra)
                 }
                 publishQueue()
@@ -250,6 +257,16 @@ object NativePlayback {
                 }
             }
         }
+    }
+
+    /** The YouTube mix of a video (its automatic radio); empty when it cannot be loaded. */
+    private suspend fun mixFor(id: String): List<NpItem> = try {
+        NewPipeClient.playlist("https://www.youtube.com/watch?v=$id&list=RD$id").items
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        TerminalHub.onWrite("[queue] mix: ${failure.message}")
+        emptyList()
     }
 
     private fun loadTail(url: String, first: Page, gen: Int) {
