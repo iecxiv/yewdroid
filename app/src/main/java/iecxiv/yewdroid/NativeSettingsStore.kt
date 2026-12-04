@@ -127,8 +127,8 @@ object NativeSettingsStore {
             ConfigOption("VIDEO_FORMAT", "choice", false, text("VIDEO_FORMAT", "auto"), listOf("auto", "webm", "mp4", "3gp")),
             ConfigOption("MAX_RES", "choice", false, maxRes.toString(),
                 (RESOLUTIONS + maxRes).distinct().sorted().map { it.toString() }),
-            ConfigOption("ORDER", "choice", false, text("ORDER", "relevance"),
-                listOf("relevance", "date", "views", "rating", "title")),
+            normalize(ConfigOption("ORDER", "choice", false, text("ORDER", "relevance"),
+                listOf("relevance", "date", "views", "rating", "title"))),
             ConfigOption("COLUMNS", "columns", false, text("COLUMNS", "date user"), COLUMN_NAMES),
             ConfigOption("SHOW_VIDEO", "bool", flag("SHOW_VIDEO", true), "", emptyList()),
             ConfigOption("ALWAYS_REPEAT", "bool", flag("ALWAYS_REPEAT", false), "", emptyList()),
@@ -136,6 +136,18 @@ object NativeSettingsStore {
         )
         built.forEach(::check)
         return built
+    }
+
+    /**
+     * Sorting by rating is not possible (the search results carry no rating), so it is not offered. A file or a
+     * yewtube config that still has it loses it from the choices, and a saved rating order becomes relevance.
+     */
+    private fun normalize(option: ConfigOption): ConfigOption {
+        if (option.key != "ORDER") return option
+        return option.copy(
+            value = if (option.value == "rating") "relevance" else option.value,
+            options = option.options.filter { it != "rating" }
+        )
     }
 
     private fun fromLegacy(files: File): List<ConfigOption> {
@@ -167,7 +179,7 @@ object NativeSettingsStore {
             require(kind in setOf("bool", "choice", "columns"))
             val values = item.getJSONArray("options")
             val choices = List(values.length()) { values.getString(it) }
-            val option = ConfigOption(key, kind, item.getBoolean("flag"), item.getString("value"), choices)
+            val option = normalize(ConfigOption(key, kind, item.getBoolean("flag"), item.getString("value"), choices))
             check(option)
             found += option
         }
