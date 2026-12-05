@@ -226,20 +226,28 @@ object TerminalHub {
         appContext = ctx.applicationContext
         speed.value = ctx.applicationContext.getSharedPreferences("yewdroid_player", Context.MODE_PRIVATE)
             .getFloat("speed", 1f)
+        scope.launch { PlayProgress.load(ctx.applicationContext) }
         scope.launch { tick() }
     }
+
+    /** The queue entry that is sounding now; null while a track is loading, offline or has not sounded yet. */
+    private fun currentTrackId(): String? =
+        if (loadingPlay.value || offline.value || !sounded) null else NativePlayback.currentId()
 
     private suspend fun tick() {
         while (true) {
             delay(1000)
             if (playing.value) {
-                val (posMs, durMs) = withContext(Dispatchers.Main) {
-                    (exo?.currentPosition ?: 0L) to (exo?.duration ?: C.TIME_UNSET)
+                val (posMs, durMs, trackId) = withContext(Dispatchers.Main) {
+                    Triple(exo?.currentPosition ?: 0L, exo?.duration ?: C.TIME_UNSET, currentTrackId())
                 }
                 positionMs.value = posMs
                 durationMs.value = if (durMs == C.TIME_UNSET || durMs < 0) 0L else durMs
                 saveTicks++
                 if (saveTicks % 5 == 0) saveResume()
+                if (trackId != null && posMs > 0L && (saveTicks % 5 == 0 || !PlayProgress.has(trackId))) {
+                    PlayProgress.update(trackId, posMs, durationMs.value)
+                }
             }
             applyVideoSetting()
         }

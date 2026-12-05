@@ -318,6 +318,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     val storeError by LibraryStore.error.collectAsState()
     val playlists by LibraryStore.playlists.collectAsState()
     val history by LibraryStore.history.collectAsState()
+    val playProgress by PlayProgress.entries.collectAsState()
     val loading by TerminalHub.loadingPlay.collectAsState()
     val downloads by DownloadHub.downloads.collectAsState()
     val formats by DownloadHub.formats.collectAsState()
@@ -570,6 +571,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                     itemsIndexed(items, key = { index, item -> "$index-${item.id}" }) { _, item ->
                         val channelOfItem = if (item.isChannel) item.url else item.channelUrl
                         NativeResultRow(item, loading && tapped == item.id, ready, columns,
+                            progress = if (item.isPlaylist) null else playProgress[item.id]?.fraction(item.lengthSec),
                             subscribed = isSubscribed(channelOfItem),
                             onSubscribe = if (channelOfItem.isNotBlank()) ({ toggleSubscription(channelOfItem, item.title.takeIf { item.isChannel } ?: item.author) }) else null,
                             onChannel = if (!item.isPlaylist && item.channelUrl.isNotBlank() && NativeResults.channel == null)
@@ -639,72 +641,86 @@ fun ClientScreen(modifier: Modifier = Modifier) {
 private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean, columns: Set<String>?,
     subscribed: Boolean, onSubscribe: (() -> Unit)?, onChannel: (() -> Unit)?, onSavePlaylist: (() -> Unit)?,
     onPlay: (Boolean?) -> Unit, onAdd: () -> Unit, onDownload: (String) -> Unit,
-    onRemove: (() -> Unit)?, removeLabel: Int) {
+    onRemove: (() -> Unit)?, removeLabel: Int, progress: Float? = null) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().background(if (marked) Color(0xFF1B241B) else Color.Transparent)
-        .clickable { onPlay(null) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!item.isPlaylist) {
-            Box(Modifier.width(120.dp).aspectRatio(16f / 9f)) {
-                Thumbnail(item.id, Modifier.fillMaxSize())
-                if (item.lengthSec > 0) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
-                    modifier = Modifier.align(Alignment.BottomEnd).background(Color(0xCC000000)).padding(3.dp))
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().background(if (marked) Color(0xFF1B241B) else Color.Transparent)
+            .clickable { onPlay(null) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!item.isPlaylist) {
+                Box(Modifier.width(120.dp).aspectRatio(16f / 9f)) {
+                    Thumbnail(item.id, Modifier.fillMaxSize())
+                    if (item.lengthSec > 0) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
+                        modifier = Modifier.align(Alignment.BottomEnd).background(Color(0xCC000000)).padding(3.dp))
+                }
+                Spacer(Modifier.width(10.dp))
             }
-            Spacer(Modifier.width(10.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(item.title, color = if (marked) ACCENT else FG, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val detail = if (item.isChannel) {
-                listOfNotNull(
-                    if (item.subscribers >= 0) stringResource(R.string.ns_subscribers,
-                        java.text.NumberFormat.getIntegerInstance().format(item.subscribers)) else null,
-                    if (item.count >= 0) stringResource(R.string.client_playlist_count, item.count.toString()) else null
-                ).joinToString(" · ")
-            } else {
-                listOfNotNull(
-                    item.author.takeIf { columns == null || "user" in columns },
-                    if (item.isPlaylist && item.count >= 0) item.count.toString() else null,
-                    if (!item.isPlaylist && item.views >= 0 && (columns == null || "views" in columns)) item.views.toString() else null,
-                    item.date.takeIf { columns == null || "date" in columns },
-                    item.id.takeIf { !item.isPlaylist && columns != null && "ytid" in columns }
-                ).filter { it.isNotBlank() }.joinToString(" · ")
+            Column(Modifier.weight(1f)) {
+                Text(item.title, color = if (marked) ACCENT else FG, fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val detail = if (item.isChannel) {
+                    listOfNotNull(
+                        if (item.subscribers >= 0) stringResource(R.string.ns_subscribers,
+                            java.text.NumberFormat.getIntegerInstance().format(item.subscribers)) else null,
+                        if (item.count >= 0) stringResource(R.string.client_playlist_count, item.count.toString()) else null
+                    ).joinToString(" · ")
+                } else {
+                    listOfNotNull(
+                        item.author.takeIf { columns == null || "user" in columns },
+                        if (item.isPlaylist && item.count >= 0) item.count.toString() else null,
+                        if (!item.isPlaylist && item.views >= 0 && (columns == null || "views" in columns)) item.views.toString() else null,
+                        item.date.takeIf { columns == null || "date" in columns },
+                        item.id.takeIf { !item.isPlaylist && columns != null && "ytid" in columns }
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+                if (detail.isNotEmpty()) Text(detail, color = MUTED, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (detail.isNotEmpty()) Text(detail, color = MUTED, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (item.isChannel && onSubscribe != null) {
-            TextButton(onClick = onSubscribe) {
-                Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe), fontSize = 12.sp)
+            if (item.isChannel && onSubscribe != null) {
+                TextButton(onClick = onSubscribe) {
+                    Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe), fontSize = 12.sp)
+                }
+            }
+            if (onSavePlaylist != null) {
+                TextButton(onClick = onSavePlaylist) {
+                    Text(stringResource(R.string.playlist_save_confirm), fontSize = 12.sp)
+                }
+            }
+            if (!item.isPlaylist) Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.client_more_options), tint = FG) }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.client_play_audio)) }, onClick = { menu = false; onPlay(false) })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.client_play_video)) }, onClick = { menu = false; onPlay(true) })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.client_download_audio)) }, onClick = { menu = false; onDownload("audio") })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.client_download_video)) }, onClick = { menu = false; onDownload("video") })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.client_add)) }, enabled = libraryReady, onClick = { menu = false; onAdd() })
+                    if (onRemove != null) DropdownMenuItem(text = { Text(stringResource(removeLabel)) }, enabled = libraryReady, onClick = { menu = false; onRemove() })
+                    if (onChannel != null) DropdownMenuItem(text = { Text(stringResource(R.string.client_more_from)) }, onClick = { menu = false; onChannel() })
+                    if (onSubscribe != null) DropdownMenuItem(
+                        text = { Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe)) },
+                        onClick = { menu = false; onSubscribe() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.client_share)) }, onClick = {
+                        menu = false
+                        runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, "https://www.youtube.com/watch?v=${item.id}"), null)) }
+                    })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.client_open_with)) }, onClick = {
+                        menu = false
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=${item.id}"))) }
+                    })
+                }
             }
         }
-        if (onSavePlaylist != null) {
-            TextButton(onClick = onSavePlaylist) {
-                Text(stringResource(R.string.playlist_save_confirm), fontSize = 12.sp)
-            }
-        }
-        if (!item.isPlaylist) Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, stringResource(R.string.client_more_options), tint = FG) }
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.client_play_audio)) }, onClick = { menu = false; onPlay(false) })
-                DropdownMenuItem(text = { Text(stringResource(R.string.client_play_video)) }, onClick = { menu = false; onPlay(true) })
-                DropdownMenuItem(text = { Text(stringResource(R.string.client_download_audio)) }, onClick = { menu = false; onDownload("audio") })
-                DropdownMenuItem(text = { Text(stringResource(R.string.client_download_video)) }, onClick = { menu = false; onDownload("video") })
-                DropdownMenuItem(text = { Text(stringResource(R.string.client_add)) }, enabled = libraryReady, onClick = { menu = false; onAdd() })
-                if (onRemove != null) DropdownMenuItem(text = { Text(stringResource(removeLabel)) }, enabled = libraryReady, onClick = { menu = false; onRemove() })
-                if (onChannel != null) DropdownMenuItem(text = { Text(stringResource(R.string.client_more_from)) }, onClick = { menu = false; onChannel() })
-                if (onSubscribe != null) DropdownMenuItem(
-                    text = { Text(stringResource(if (subscribed) R.string.ns_unsubscribe else R.string.ns_subscribe)) },
-                    onClick = { menu = false; onSubscribe() })
-                DropdownMenuItem(text = { Text(stringResource(R.string.client_share)) }, onClick = {
-                    menu = false
-                    runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, "https://www.youtube.com/watch?v=${item.id}"), null)) }
-                })
-                DropdownMenuItem(text = { Text(stringResource(R.string.client_open_with)) }, onClick = {
-                    menu = false
-                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=${item.id}"))) }
-                })
-            }
-        }
+        if (progress != null) PlayedLine(progress)
+    }
+}
+
+private val PLAYED_TRACK = Color(0xFF1F3A1F)
+private val PLAYED_DONE = Color(0xFF6FA95F)
+
+/** Thin line under a result that has played before: dark green all along, lighter green up to where it got. */
+@Composable
+private fun PlayedLine(fraction: Float) {
+    Box(Modifier.fillMaxWidth().height(2.dp).background(PLAYED_TRACK)) {
+        Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(PLAYED_DONE))
     }
 }
 
