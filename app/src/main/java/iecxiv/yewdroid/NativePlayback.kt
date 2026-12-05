@@ -25,6 +25,9 @@ object NativePlayback {
     private var tailJob: Job? = null
     private var retryJob: Job? = null
 
+    /** The id of the track the queue is on (read on the main thread), or null when there is none. */
+    fun currentId(): String? = queue.getOrNull(index)?.id
+
     fun play(items: List<NpItem>, tapped: NpItem, mode: NativeMode, video: Boolean? = null,
         moreUrl: String? = null, morePage: Page? = null) {
         val videos = items.filter { !it.isPlaylist && it.id.isNotEmpty() }
@@ -116,6 +119,8 @@ object NativePlayback {
     }
 
     fun onEnded() {
+        // The track that just ended was played to its end: its line in the lists is full.
+        queue.getOrNull(index)?.let { PlayProgress.finish(it.id, it.lengthSec * 1000L) }
         when {
             TerminalHub.repeat.value == 2 -> start(index)
             index + 1 < queue.size -> start(index + 1)
@@ -148,7 +153,7 @@ object NativePlayback {
         job?.cancel(); tailJob?.cancel(); retryJob?.cancel(); retryJob = null; token++; generation++
         queue = emptyList(); unshuffled = null; relatedPending = false; videoOverride = null
     }
-    private fun stop() { reset(); TerminalHub.stopNative() }
+    private fun stop() { PlayProgress.flush(); reset(); TerminalHub.stopNative() }
     private fun step(delta: Int) {
         if (queue.isEmpty()) return
         var target = (TerminalHub.pendingIndex.value ?: index) + delta

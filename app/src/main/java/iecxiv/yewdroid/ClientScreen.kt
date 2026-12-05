@@ -318,6 +318,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
     val storeError by LibraryStore.error.collectAsState()
     val playlists by LibraryStore.playlists.collectAsState()
     val history by LibraryStore.history.collectAsState()
+    val playProgress by PlayProgress.entries.collectAsState()
     val loading by TerminalHub.loadingPlay.collectAsState()
     val downloads by DownloadHub.downloads.collectAsState()
     val formats by DownloadHub.formats.collectAsState()
@@ -570,6 +571,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
                     itemsIndexed(items, key = { index, item -> "$index-${item.id}" }) { _, item ->
                         val channelOfItem = if (item.isChannel) item.url else item.channelUrl
                         NativeResultRow(item, loading && tapped == item.id, ready, columns,
+                            progress = if (item.isPlaylist) null else playProgress[item.id]?.fraction(item.lengthSec),
                             subscribed = isSubscribed(channelOfItem),
                             onSubscribe = if (channelOfItem.isNotBlank()) ({ toggleSubscription(channelOfItem, item.title.takeIf { item.isChannel } ?: item.author) }) else null,
                             onChannel = if (!item.isPlaylist && item.channelUrl.isNotBlank() && NativeResults.channel == null)
@@ -639,7 +641,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
 private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean, columns: Set<String>?,
     subscribed: Boolean, onSubscribe: (() -> Unit)?, onChannel: (() -> Unit)?, onSavePlaylist: (() -> Unit)?,
     onPlay: (Boolean?) -> Unit, onAdd: () -> Unit, onDownload: (String) -> Unit,
-    onRemove: (() -> Unit)?, removeLabel: Int) {
+    onRemove: (() -> Unit)?, removeLabel: Int, progress: Float? = null) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().background(if (marked) Color(0xFF1B241B) else Color.Transparent)
@@ -649,6 +651,7 @@ private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean
                 Thumbnail(item.id, Modifier.fillMaxSize())
                 if (item.lengthSec > 0) Text(formatLength(item.lengthSec), color = Color.White, fontSize = 10.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).background(Color(0xCC000000)).padding(3.dp))
+                if (progress != null) PlayedLine(progress, Modifier.align(Alignment.BottomStart))
             }
             Spacer(Modifier.width(10.dp))
         }
@@ -705,6 +708,17 @@ private fun NativeResultRow(item: NpItem, marked: Boolean, libraryReady: Boolean
                 })
             }
         }
+    }
+}
+
+private val PLAYED_TRACK = Color(0xFF1F3A1F)
+private val PLAYED_DONE = Color(0xFF6FA95F)
+
+/** Line along the bottom of the thumbnail of a track that has played: dark green all along, lighter green up to where it got. */
+@Composable
+private fun PlayedLine(fraction: Float, modifier: Modifier) {
+    Box(modifier.fillMaxWidth().height(3.dp).background(PLAYED_TRACK)) {
+        Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(PLAYED_DONE))
     }
 }
 
