@@ -78,6 +78,8 @@ private object NativeResults {
     var filter by mutableStateOf("all")
     var title by mutableStateOf("")
     var busy by mutableStateOf(false)
+    /** True while a request waits for the connection to come back; it is tried again by itself. */
+    var offline by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     private val stack = ArrayList<Frame>()
     private var generation = 0
@@ -157,6 +159,7 @@ private object NativeResults {
             clearView()
         }
         busy = false
+        offline = false
         error = null
     }
 
@@ -181,6 +184,7 @@ private object NativeResults {
             clearView()
         }
         busy = false
+        offline = false
         error = null
     }
 
@@ -199,11 +203,14 @@ private object NativeResults {
         val pending = pendingChannel
         val tabIndex = tab
         val activeFilter = filter
+        val guard = { ticket == generation }
+        val note: (Boolean) -> Unit = { waiting -> if (ticket == generation) offline = waiting }
         busy = true
+        offline = false
         error = null
         scope.launch {
             try {
-                val current = known ?: pending?.let { NewPipeClient.channel(it) }
+                val current = known ?: pending?.let { channelUrl -> retryOnNetwork(guard, note) { NewPipeClient.channel(channelUrl) } }
                 if (current != null && known == null && ticket == generation) {
                     channel = current
                     pendingChannel = null
@@ -211,7 +218,7 @@ private object NativeResults {
                     tab = current.defaultTab
                 }
                 val index = if (known == null && current != null) current.defaultTab else tabIndex
-                val result = when {
+                val result = retryOnNetwork(guard, note) { when {
                     url != null && more && page != null -> NewPipeClient.playlistMore(url, page)
                     url != null -> NewPipeClient.playlist(url)
                     current != null -> {
@@ -224,7 +231,7 @@ private object NativeResults {
                     }
                     more && page != null -> NewPipeClient.searchMore(text, page, activeFilter)
                     else -> NewPipeClient.search(text, activeFilter)
-                }
+                } }
                 if (ticket == generation) {
                     items = if (more) (items + result.items).distinctBy { it.id } else result.items
                     next = result.next
@@ -235,7 +242,10 @@ private object NativeResults {
             } catch (failure: Exception) {
                 if (ticket == generation) error = failure.message ?: failure.javaClass.simpleName
             } finally {
-                if (ticket == generation) busy = false
+                if (ticket == generation) {
+                    busy = false
+                    offline = false
+                }
             }
         }
     }
@@ -244,14 +254,45 @@ private object NativeResults {
 private fun LibraryTrack.asItem() = NpItem(id, title, author, lengthSec, channelUrl = channelUrl)
 private fun NpItem.asTrack() = LibraryTrack(id, title, lengthSec, author, channelUrl)
 
+/**
+ * Runs [block] again, for as long as it takes, while it fails for lack of connection (see [NetworkWatcher]): it waits
+ * until Android reports a connection, or for the backoff time, and tries again. Other failures are thrown at once.
+ * [current] says whether the request is still wanted (a newer one replaces it); [waiting] is told when it starts and
+ * stops waiting for the network.
+ */
+private suspend fun <T> retryOnNetwork(current: () -> Boolean = { true }, waiting: (Boolean) -> Unit = {},
+    block: suspend () -> T): T {
+    var attempt = 0
+    while (true) {
+        try {
+            val value = block()
+            waiting(false)
+            return value
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val ctx = DownloadHub.appContext
+            if (ctx == null || !current() || !NetworkWatcher.isNetworkFailure(ctx, failure, attempt)) {
+                waiting(false)
+                throw failure
+            }
+            waiting(true)
+            NetworkWatcher.waitBeforeRetry(ctx, NetworkWatcher.retryMillis(attempt))
+            attempt++
+            if (!current()) throw CancellationException("Superseded by a newer request")
+        }
+    }
+}
+
 /** Every video of a YouTube playlist, following its pages (capped so a huge list cannot run away). */
 private suspend fun loadWholePlaylist(url: String): List<NpItem> {
-    val first = NewPipeClient.playlist(url)
+    val first = retryOnNetwork { NewPipeClient.playlist(url) }
     val all = ArrayList(first.items)
     var next = first.next
     var pages = 0
     while (next != null && pages < 40) {
-        val more = NewPipeClient.playlistMore(url, next)
+        val page = checkNotNull(next)
+        val more = retryOnNetwork { NewPipeClient.playlistMore(url, page) }
         all.addAll(more.items)
         next = more.next
         pages++
@@ -517,6 +558,7 @@ fun ClientScreen(modifier: Modifier = Modifier) {
             if (historyTab) TextButton(onClick = { clear = true }, enabled = ready) { Text(stringResource(R.string.history_clear)) }
             if (loading || (searchTab && NativeResults.busy)) LinearProgressIndicator(Modifier.fillMaxWidth(), color = ACCENT)
             if (loading) Text(stringResource(R.string.client_loading_track), color = ACCENT)
+            if (searchTab && NativeResults.offline) Text("Sin conexión, reintentando…", color = ACCENT)
             if (searchTab) NativeResults.error?.let {
                 Text(it, color = Color(0xFFE06C75))
                 TextButton(onClick = { NativeResults.retry() }) { Text("Reintentar") }
