@@ -10,7 +10,7 @@ YewDroid is a native Android client for YouTube and YouTube Music, written in Ko
 
 The project started as an Android adaptation of yewtube, a descendant of mps-youtube. The current app does not install or use yewtube.
 
-Version 1.0.6. Application ID and namespace: `iecxiv.yewdroid`.
+Application ID and namespace: `iecxiv.yewdroid`.
 
 ### Features
 
@@ -33,6 +33,10 @@ Version 1.0.6. Application ID and namespace: `iecxiv.yewdroid`.
 - Backup: export and import the library (playlists, history with each track's channel, subscriptions), the encoding presets and the settings in one JSON file, choosing which parts. The library and the subscriptions are merged into what exists; presets and settings replace the current ones. Cookies, the downloads list and the downloaded files are not included.
 - Link opening in other Android apps and the Android share chooser.
 - Embedded QuickJS-NG for the JavaScript challenges that yt-dlp needs.
+- Playback progress: a thin line along the bottom of the thumbnail of every track that has played before, dark green with a lighter green part up to where it got last time (full when it played to the end). Tracks that never played show no line. Only plays made since this was added are counted; the progress is kept on the device and is not part of the backup.
+- The header shows the app icon to the left of the title.
+- Suggestions: when YouTube gives no related videos for a track, the queue uses that track's YouTube mix instead.
+- No connection: the queue stays and the same track is tried again from where it stopped as soon as the network is back, and the screens say there is no connection instead of "Getting the video".
 
 ### Requirements and building
 
@@ -99,7 +103,7 @@ YewDroid es un cliente Android nativo para YouTube y YouTube Music, escrito en K
 
 El proyecto nació como una adaptación de yewtube, descendiente de mps-youtube, a Android. La app actual no instala ni usa yewtube.
 
-Versión 1.0.6. Identificador y namespace: `iecxiv.yewdroid`.
+Identificador y namespace: `iecxiv.yewdroid`.
 
 ### Características
 
@@ -122,6 +126,10 @@ Versión 1.0.6. Identificador y namespace: `iecxiv.yewdroid`.
 - Copia de seguridad: exporta e importa la biblioteca (listas, historial con el canal de cada pista, suscripciones), los preajustes de codificación y los ajustes en un solo archivo JSON, eligiendo qué partes. La biblioteca y las suscripciones se fusionan con lo que ya hay; los preajustes y los ajustes sustituyen a los actuales. Las cookies, la lista de descargas y los archivos descargados no se incluyen.
 - Apertura de enlaces en otras apps Android y selector de compartir de Android.
 - QuickJS-NG integrado para los desafíos JavaScript que necesita yt-dlp.
+- Progreso de reproducción: una línea fina en el borde inferior de la miniatura de cada pista que ya ha sonado, verde oscuro con una parte verde más clara hasta donde llegó la última vez (completa si se reprodujo hasta el final). Las pistas que nunca han sonado no llevan línea. Solo cuentan las reproducciones hechas desde que existe esta función; el progreso se guarda en el dispositivo y no forma parte de la copia de seguridad.
+- La cabecera muestra el icono de la app a la izquierda del título.
+- Sugerencias: cuando YouTube no da vídeos relacionados para una pista, la cola usa el mix de YouTube de esa pista.
+- Sin conexión: la cola se conserva y se reintenta la misma pista desde donde se quedó en cuanto vuelve la red, y las pantallas indican que no hay conexión en lugar de «Obteniendo el vídeo».
 
 ### Requisitos y compilación
 
