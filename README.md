@@ -200,8 +200,8 @@ Resumen de los componentes principales declarados o incorporados por la configur
 | --- | --- | --- | --- |
 | NewPipe Extractor | v0.26.5 | GPL-3.0 | [https://github.com/TeamNewPipe/NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) |
 | Core library desugaring (`desugar_jdk_libs_nio`) | 2.1.5 | to be reviewed / por revisar | [https://github.com/google/desugar_jdk_libs](https://github.com/google/desugar_jdk_libs) |
-| yt-dlp | 2026.11.23 | Unlicense; review bundled-code notices / revisar avisos de código incorporado | [https://github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) |
-| yt-dlp-ejs | 0.8.0 | Unlicense; wheels: additional MIT and ISC / MIT e ISC adicionales | [https://pypi.org/project/yt-dlp-ejs/0.8.0/](https://pypi.org/project/yt-dlp-ejs/0.8.0/) |
+| yt-dlp | 2026.12.06 | Unlicense; review bundled-code notices / revisar avisos de código incorporado | [https://github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) |
+| yt-dlp-ejs | 0.9.0 | Unlicense; wheels: additional MIT and ISC / MIT e ISC adicionales | [https://pypi.org/project/yt-dlp-ejs/0.8.0/](https://pypi.org/project/yt-dlp-ejs/0.8.0/) |
 | Chaquopy | 17.2.0 | MIT | [https://github.com/chaquo/chaquopy](https://github.com/chaquo/chaquopy) |
 | QuickJS-NG | v0.18.0 | MIT | [https://github.com/quickjs-ng/quickjs/tree/v0.18.0](https://github.com/quickjs-ng/quickjs/tree/v0.18.0) |
 | Python | 3.13 | PSF-2.0 and incorporated-software notices / y avisos incorporados | [https://docs.python.org/3.13/license.html](https://docs.python.org/3.13/license.html) |
