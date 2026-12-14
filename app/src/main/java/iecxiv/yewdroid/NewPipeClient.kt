@@ -1,7 +1,9 @@
 package iecxiv.yewdroid
 
+import com.chaquo.python.Python
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.NewPipe
@@ -23,6 +25,7 @@ import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.zip.GZIPInputStream
@@ -127,6 +130,7 @@ object NewPipeClient {
      * Native settings must be loaded before resolving. Formats are preferences, never conversion requests.
      * When no video with sound fits MAX_RES, LOWRES decides: "up" plays the lowest resolution above the limit,
      * "audio" respects the limit and plays the sound only (as the terminal side did).
+     * When NewPipe Extractor cannot get the video (not a network failure), yt-dlp is tried instead.
      */
     suspend fun resolve(videoId: String, wantVideo: Boolean): NpStream = withContext(Dispatchers.IO) {
         init()
@@ -138,7 +142,14 @@ object NewPipeClient {
         val lowRes = option("LOWRES")
         val audioFormat = option("AUDIO_FORMAT").lowercase()
         val videoFormat = option("VIDEO_FORMAT").lowercase()
-        val info = StreamInfo.getInfo("https://www.youtube.com/watch?v=$videoId")
+        val info = try {
+            StreamInfo.getInfo("https://www.youtube.com/watch?v=$videoId")
+        } catch (failure: IOException) {
+            throw failure
+        } catch (failure: Exception) {
+            TerminalHub.onWrite("[streams] NewPipe could not get $videoId (${failure.message}); trying yt-dlp")
+            return@withContext viaYtDlp(videoId, wantVideo, maxHeight, audioFormat, videoFormat)
+        }
         val videos = info.videoStreams.filter { it.isUrl() && it.getContent().isNotBlank() && !it.isVideoOnly() }
         val bounded = videos.filter { height(it) in 1..maxHeight }
         val preferredVideo = if (wantVideo) selectVideo(bounded, videoFormat) else null
@@ -165,6 +176,17 @@ object NewPipeClient {
         TerminalHub.onWrite("[streams] ${video?.let { "video ${height(it)}p" } ?: "audio"}, format=${suffix(selected)}, max=${maxHeight}p")
         NpStream(selected.getContent(), info.name.orEmpty(), info.uploaderName.orEmpty(),
             info.duration.coerceAtLeast(0).toInt(), hasVideo, info.relatedItems.mapNotNull(::toItem))
+    }
+
+    /** yt-dlp as a way round NewPipe Extractor failing for a video (made-for-kids videos at the moment). */
+    private fun viaYtDlp(videoId: String, wantVideo: Boolean, maxHeight: Int, audioFormat: String, videoFormat: String): NpStream {
+        val raw = Python.getInstance().getModule("android_stream_url")
+            .callAttr("resolve", videoId, wantVideo, maxHeight, audioFormat, videoFormat).toString()
+        val json = JSONObject(raw)
+        val hasVideo = json.optBoolean("has_video")
+        TerminalHub.onWrite("[streams] yt-dlp: ${if (hasVideo) "video ${json.optInt("height")}p" else "audio"}")
+        return NpStream(json.getString("url"), json.optString("title"), json.optString("author"),
+            json.optInt("length"), hasVideo, emptyList())
     }
 
     private fun suffix(stream: Stream): String = stream.getFormat()?.getSuffix()?.lowercase().orEmpty()
