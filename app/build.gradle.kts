@@ -151,7 +151,7 @@ chaquopy {
     defaultConfig {
         version = "3.13"
         pip {
-            install("yt-dlp==2026.12.06")
+            install("yt-dlp==2026.12.12")
             install("yt-dlp-ejs==0.9.0")
         }
     }
@@ -172,6 +172,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.activity:activity-compose:1.9.3")
     // Extracts YouTube search, playlists and streams without yewtube (GPL-3.0). Needs the desugaring below.
-    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
+    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }
