@@ -379,6 +379,10 @@ object TerminalHub {
         positionMs.value = startMs
         durationMs.value = 0L
         playing.value = true
+        // The MAX_RES setting also limits the quality the player picks by itself (HLS has no fixed stream to choose).
+        val maxHeight = runCatching {
+            NativeSettingsStore.options.value?.firstOrNull { it.key == "MAX_RES" }?.value?.toIntOrNull()
+        }.getOrNull()?.takeIf { it > 0 }
         main.post {
             val p = exo
             if (p == null) {
@@ -387,6 +391,8 @@ object TerminalHub {
             } else {
                 val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist).build()
                 p.repeatMode = Player.REPEAT_MODE_OFF
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setMaxVideoSize(Int.MAX_VALUE, maxHeight ?: Int.MAX_VALUE).build()
                 p.setMediaItem(MediaItem.Builder().setUri(url).setMediaMetadata(meta).build(), startMs)
                 p.setPlaybackSpeed(speed.value)
                 p.prepare()
