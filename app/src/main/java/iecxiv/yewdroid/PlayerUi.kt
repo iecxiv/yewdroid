@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -276,6 +277,25 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 val ratio = videoAspect.coerceIn(1f, 2.4f)
                 // Never more than a third of the screen height (see videoBoxModifier).
                 VideoSurface(videoBoxModifier(landscape, ratio))
+                // The video view does not pass touches on, so a transparent layer on top takes the swipe: dragging
+                // the video down minimizes the player, like the button above it does.
+                Box(
+                    Modifier.matchParentSize().pointerInput(onClose) {
+                        var dragged = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragged = 0f },
+                            onDragEnd = {
+                                if (dragged > 80.dp.toPx()) onClose()
+                                dragged = 0f
+                            },
+                            onDragCancel = { dragged = 0f },
+                            onVerticalDrag = { change, amount ->
+                                change.consume()
+                                dragged += amount
+                            }
+                        )
+                    }
+                )
                 Box(Modifier.align(Alignment.TopEnd).background(Color(0x66000000))) {
                     IconButton(onClick = onFullscreen) {
                         Icon(
