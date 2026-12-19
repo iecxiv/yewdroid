@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -64,6 +65,15 @@ private fun speedLabel(speed: Float): String = "%.2f".format(speed).trimEnd('0')
 private fun artworkBoxModifier(): Modifier {
     val third = (LocalConfiguration.current.screenHeightDp / 3).dp
     return Modifier.heightIn(max = third).aspectRatio(16f / 9f)
+}
+
+/**
+ * The thumbnail of the track with this id. Thumbnail keeps the image it had when its id changes, so the player
+ * (which stays on screen while the track changes) starts it afresh for every track.
+ */
+@Composable
+private fun TrackThumbnail(id: String, modifier: Modifier) {
+    key(id) { Thumbnail(id, modifier) }
 }
 
 /** Title of the track and, under it, the channel, the no connection notice or the getting the video notice. */
@@ -167,7 +177,7 @@ fun MiniPlayer(onOpen: () -> Unit) {
                     Box(Modifier.matchParentSize().clickable(onClick = onOpen))
                 }
             } else {
-                Thumbnail(current?.id.orEmpty(), Modifier.width(64.dp).height(36.dp))
+                TrackThumbnail(current?.id.orEmpty(), Modifier.width(64.dp).height(36.dp))
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -283,7 +293,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                     Modifier.height(with(density) { blockHeight.toDp() }).aspectRatio(16f / 9f)
                         .background(Color.Black)
                 ) {
-                    Thumbnail(current?.id.orEmpty(), Modifier.fillMaxSize())
+                    TrackThumbnail(current?.id.orEmpty(), Modifier.fillMaxSize())
                 }
                 Column(
                     Modifier.weight(1f).padding(start = 12.dp).onSizeChanged { blockHeight = it.height }
@@ -298,7 +308,7 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
                 if (!videoOn) {
                     // The artwork has the same height limit as the video (see artworkBoxModifier).
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Thumbnail(current?.id.orEmpty(), artworkBoxModifier())
+                        TrackThumbnail(current?.id.orEmpty(), artworkBoxModifier())
                     }
                     Spacer(Modifier.height(12.dp))
                 } else {
