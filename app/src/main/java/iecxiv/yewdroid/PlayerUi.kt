@@ -1,6 +1,8 @@
 package iecxiv.yewdroid
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -25,8 +27,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -40,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 
 private val BG = Color(0xFF0C0C0C)
 private val FG = Color(0xFFDCDFE4)
@@ -229,6 +234,9 @@ fun MiniPlayer(onOpen: () -> Unit) {
  * so the video appears and goes away with this panel and the tabs below never move. The header stays in place
  * and only the queue scrolls. In landscape without video the artwork goes to the left of the title, the
  * progress bar and the controls, and is as tall as that block.
+ *
+ * Swiping the video down pulls the whole panel (header, video, controls and queue) down with the finger; letting
+ * go far enough minimizes the player, like the button in the header does.
  */
 @Composable
 fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifier = Modifier) {
@@ -259,272 +267,305 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
     // Height (px) of the title, progress bar and controls block, which the artwork copies in landscape.
     var blockHeight by remember { mutableStateOf(0) }
     val density = LocalDensity.current
+    // How far (px) the whole panel has been pulled down by the swipe that minimizes the player.
+    val swipe = remember { Animatable(0f) }
+    val swipeScope = rememberCoroutineScope()
+    // Height (px) of the whole panel and of the video area, used to place the swipe layer and to fly out.
+    var panelHeight by remember { mutableStateOf(0) }
+    var videoHeight by remember { mutableStateOf(0) }
     // Keeps the marked entry in view, so a change made with next or previous can be seen (not while dragging).
     LaunchedEffect(marked, queue.items.size) {
         if (dragIndex == null && marked in queue.items.indices) listState.animateScrollToItem(marked)
     }
     // The panel takes every tap: without a handler of its own, a tap on a part of it that does nothing would pass
-    // through to the results list underneath and start whatever result is there.
-    Column(
-        modifier.background(BG)
+    // through to the results list underneath and start whatever result is there. The panel is clipped so that,
+    // while it is pulled down, it does not draw over the tabs below.
+    Box(
+        modifier.clipToBounds()
             .clickable(interactionSource = null, indication = null, onClick = {})
+            .onSizeChanged { panelHeight = it.height }
     ) {
-        IconButton(onClick = onClose) {
-            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.player_minimize), tint = FG)
-        }
-        if (videoOn) {
-            Box(Modifier.fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
-                val ratio = videoAspect.coerceIn(1f, 2.4f)
-                // Never more than a third of the screen height (see videoBoxModifier).
-                VideoSurface(videoBoxModifier(landscape, ratio))
-                // The video view does not pass touches on, so a transparent layer on top takes the swipe: dragging
-                // the video down minimizes the player, like the button above it does.
+        // Everything that moves with the swipe. The layer that reads the finger is outside it (see below): if it
+        // moved with the panel, the finger position it reads would shift and the drag would jitter.
+        Column(Modifier.fillMaxSize().graphicsLayer { translationY = swipe.value }.background(BG)) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.player_minimize), tint = FG)
+            }
+            if (videoOn) {
                 Box(
-                    Modifier.matchParentSize().pointerInput(onClose) {
-                        var dragged = 0f
+                    Modifier.fillMaxWidth().background(Color.Black).onSizeChanged { videoHeight = it.height },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val ratio = videoAspect.coerceIn(1f, 2.4f)
+                    // Never more than a third of the screen height (see videoBoxModifier).
+                    VideoSurface(videoBoxModifier(landscape, ratio))
+                }
+            }
+            if (landscape && !videoOn) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Box(
+                        Modifier.height(with(density) { blockHeight.toDp() }).aspectRatio(16f / 9f)
+                            .background(Color.Black)
+                    ) {
+                        TrackThumbnail(current?.id.orEmpty(), Modifier.fillMaxSize())
+                    }
+                    Column(
+                        Modifier.weight(1f).padding(start = 12.dp).onSizeChanged { blockHeight = it.height }
+                    ) {
+                        TrackTitle(title, offline, loadingPlay, author, titleLines = 1)
+                        SeekBar(Modifier.fillMaxWidth())
+                        TransportControls(audioOn)
+                    }
+                }
+            } else {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    if (!videoOn) {
+                        // The artwork has the same height limit as the video (see artworkBoxModifier).
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TrackThumbnail(current?.id.orEmpty(), artworkBoxModifier())
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    } else {
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    TrackTitle(title, offline, loadingPlay, author, titleLines = 2)
+                }
+                SeekBar(Modifier.fillMaxWidth())
+                TransportControls(audioOn)
+            }
+            // Queue title with the speed, equalizer, sleep timer, shuffle and repeat buttons.
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (queue.items.size > 1) stringResource(R.string.player_queue) else "",
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = ACCENT),
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    speedLabel(speed),
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                        color = if (speed == 1f) FG else ACCENT
+                    ),
+                    modifier = Modifier.clickable { TerminalHub.cycleSpeed() }.padding(horizontal = 10.dp, vertical = 12.dp)
+                )
+                IconButton(onClick = { eqOpen = true }) {
+                    Icon(
+                        Icons.Filled.Equalizer,
+                        contentDescription = stringResource(R.string.player_equalizer),
+                        tint = if (eqState?.enabled == true) ACCENT else FG
+                    )
+                }
+                Box {
+                    IconButton(onClick = { sleepMenu = true }) {
+                        Icon(
+                            Icons.Filled.Timer,
+                            contentDescription = stringResource(R.string.player_sleep),
+                            tint = if (sleepAt > 0L) ACCENT else FG
+                        )
+                    }
+                    DropdownMenu(sleepMenu, { sleepMenu = false }) {
+                        listOf(0, 15, 30, 45, 60).forEach { minutes ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (minutes == 0) stringResource(R.string.player_sleep_off)
+                                        else stringResource(R.string.player_sleep_minutes, minutes)
+                                    )
+                                },
+                                onClick = {
+                                    sleepMenu = false
+                                    TerminalHub.setSleepTimer(minutes)
+                                }
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = { TerminalHub.toggleShuffle() }) {
+                    Icon(
+                        Icons.Filled.Shuffle,
+                        contentDescription = stringResource(R.string.player_shuffle),
+                        tint = if (shuffle) ACCENT else FG
+                    )
+                }
+                IconButton(onClick = { TerminalHub.cycleRepeat() }) {
+                    Icon(
+                        if (repeat == 2) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                        contentDescription = stringResource(
+                            when (repeat) {
+                                1 -> R.string.player_repeat_all
+                                2 -> R.string.player_repeat_one
+                                else -> R.string.player_repeat_off
+                            }
+                        ),
+                        tint = if (repeat == 0) FG else ACCENT
+                    )
+                }
+            }
+            if (eqOpen) EqualizerDialog(onDismiss = { eqOpen = false })
+            if (queue.items.size > 1) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
+                    itemsIndexed(queue.items) { index, item ->
+                        val markedNow = index == marked
+                        val loadingNow = pendingIndex == index
+                        var rowMenu by remember { mutableStateOf(false) }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .zIndex(if (dragIndex == index) 1f else 0f)
+                                .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f }
+                                .background(if (markedNow) Color(0xFF1B241B) else Color.Transparent)
+                                .clickable { TerminalHub.jumpTo(index) }
+                                .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${index + 1}",
+                                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED),
+                                modifier = Modifier.width(32.dp)
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    item.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                                        color = if (markedNow) ACCENT else FG
+                                    )
+                                )
+                                val detail = listOf(item.author, if (item.lengthSec > 0) lengthLabel(item.lengthSec) else "")
+                                    .filter { it.isNotEmpty() }.joinToString(" \u00b7 ")
+                                if (detail.isNotEmpty()) {
+                                    Text(
+                                        detail,
+                                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MUTED)
+                                    )
+                                }
+                            }
+                            // A track chosen but not started yet: its video is still being found.
+                            if (loadingNow) {
+                                Text(
+                                    "\u2026",
+                                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, color = ACCENT),
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                            // The handle: dragging it moves the track. Each time the dragged row passes the middle of
+                            // its neighbour the two swap places and the drag goes on from the new place.
+                            Icon(
+                                Icons.Filled.DragHandle,
+                                contentDescription = stringResource(R.string.player_drag),
+                                tint = MUTED,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp).size(24.dp)
+                                    .pointerInput(Unit) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                dragIndex = index
+                                                dragOffset = 0f
+                                            },
+                                            onDragEnd = {
+                                                dragIndex = null
+                                                dragOffset = 0f
+                                            },
+                                            onDragCancel = {
+                                                dragIndex = null
+                                                dragOffset = 0f
+                                            },
+                                            onDrag = { change, amount ->
+                                                change.consume()
+                                                dragOffset += amount.y
+                                                val from = dragIndex ?: return@detectDragGestures
+                                                val visible = listState.layoutInfo.visibleItemsInfo
+                                                val me = visible.firstOrNull { it.index == from } ?: return@detectDragGestures
+                                                val center = me.offset + me.size / 2f + dragOffset
+                                                val over = visible.firstOrNull {
+                                                    it.index != from && center >= it.offset && center <= it.offset + it.size
+                                                }
+                                                if (over != null) {
+                                                    NativePlayback.move(from, over.index)
+                                                    dragOffset += (me.offset - over.offset).toFloat()
+                                                    dragIndex = over.index
+                                                }
+                                            }
+                                        )
+                                    }
+                            )
+                            if (index != queue.index) {
+                                Box {
+                                    IconButton(onClick = { rowMenu = true }) {
+                                        Icon(
+                                            Icons.Filled.MoreVert,
+                                            contentDescription = stringResource(R.string.client_more_options),
+                                            tint = MUTED
+                                        )
+                                    }
+                                    DropdownMenu(rowMenu, { rowMenu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.player_queue_next)) },
+                                            onClick = {
+                                                rowMenu = false
+                                                NativePlayback.playNext(index)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.player_queue_remove)) },
+                                            onClick = {
+                                                rowMenu = false
+                                                NativePlayback.removeAt(index)
+                                            }
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(Modifier.width(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (videoOn && videoHeight > 0) {
+            // The video view does not pass touches on, so this layer, which does not move, sits where the video is
+            // (right under the 48 dp header) and takes the swipe. The whole panel follows the finger; letting go
+            // past 80 dp minimizes the player, like the button in the header does, and letting go before that
+            // (for example after pulling back up) brings the panel back.
+            Box(
+                Modifier.offset(y = 48.dp).fillMaxWidth().height(with(density) { videoHeight.toDp() })
+                    .pointerInput(onClose) {
+                        val closeAt = 80.dp.toPx()
                         detectVerticalDragGestures(
-                            onDragStart = { dragged = 0f },
+                            onDragStart = { swipeScope.launch { swipe.snapTo(0f) } },
                             onDragEnd = {
-                                if (dragged > 80.dp.toPx()) onClose()
-                                dragged = 0f
+                                swipeScope.launch {
+                                    if (swipe.value > closeAt) {
+                                        swipe.animateTo(panelHeight.toFloat().coerceAtLeast(closeAt * 2), tween(160))
+                                        onClose()
+                                        swipe.snapTo(0f)
+                                    } else {
+                                        swipe.animateTo(0f, tween(150))
+                                    }
+                                }
                             },
-                            onDragCancel = { dragged = 0f },
+                            onDragCancel = { swipeScope.launch { swipe.animateTo(0f, tween(150)) } },
                             onVerticalDrag = { change, amount ->
                                 change.consume()
-                                dragged += amount
+                                swipeScope.launch { swipe.snapTo((swipe.value + amount).coerceAtLeast(0f)) }
                             }
                         )
                     }
-                )
-                Box(Modifier.align(Alignment.TopEnd).background(Color(0x66000000))) {
+            ) {
+                // The fullscreen button stays here, on top of the swipe layer; it hides while the panel is pulled.
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .graphicsLayer { alpha = if (swipe.value > 0f) 0f else 1f }
+                        .background(Color(0x66000000))
+                ) {
                     IconButton(onClick = onFullscreen) {
                         Icon(
                             Icons.Filled.Fullscreen,
                             contentDescription = stringResource(R.string.player_fullscreen),
                             tint = FG
                         )
-                    }
-                }
-            }
-        }
-        if (landscape && !videoOn) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Box(
-                    Modifier.height(with(density) { blockHeight.toDp() }).aspectRatio(16f / 9f)
-                        .background(Color.Black)
-                ) {
-                    TrackThumbnail(current?.id.orEmpty(), Modifier.fillMaxSize())
-                }
-                Column(
-                    Modifier.weight(1f).padding(start = 12.dp).onSizeChanged { blockHeight = it.height }
-                ) {
-                    TrackTitle(title, offline, loadingPlay, author, titleLines = 1)
-                    SeekBar(Modifier.fillMaxWidth())
-                    TransportControls(audioOn)
-                }
-            }
-        } else {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                if (!videoOn) {
-                    // The artwork has the same height limit as the video (see artworkBoxModifier).
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        TrackThumbnail(current?.id.orEmpty(), artworkBoxModifier())
-                    }
-                    Spacer(Modifier.height(12.dp))
-                } else {
-                    Spacer(Modifier.height(8.dp))
-                }
-                TrackTitle(title, offline, loadingPlay, author, titleLines = 2)
-            }
-            SeekBar(Modifier.fillMaxWidth())
-            TransportControls(audioOn)
-        }
-        // Queue title with the speed, equalizer, sleep timer, shuffle and repeat buttons.
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                if (queue.items.size > 1) stringResource(R.string.player_queue) else "",
-                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = ACCENT),
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                speedLabel(speed),
-                style = TextStyle(
-                    fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                    color = if (speed == 1f) FG else ACCENT
-                ),
-                modifier = Modifier.clickable { TerminalHub.cycleSpeed() }.padding(horizontal = 10.dp, vertical = 12.dp)
-            )
-            IconButton(onClick = { eqOpen = true }) {
-                Icon(
-                    Icons.Filled.Equalizer,
-                    contentDescription = stringResource(R.string.player_equalizer),
-                    tint = if (eqState?.enabled == true) ACCENT else FG
-                )
-            }
-            Box {
-                IconButton(onClick = { sleepMenu = true }) {
-                    Icon(
-                        Icons.Filled.Timer,
-                        contentDescription = stringResource(R.string.player_sleep),
-                        tint = if (sleepAt > 0L) ACCENT else FG
-                    )
-                }
-                DropdownMenu(sleepMenu, { sleepMenu = false }) {
-                    listOf(0, 15, 30, 45, 60).forEach { minutes ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (minutes == 0) stringResource(R.string.player_sleep_off)
-                                    else stringResource(R.string.player_sleep_minutes, minutes)
-                                )
-                            },
-                            onClick = {
-                                sleepMenu = false
-                                TerminalHub.setSleepTimer(minutes)
-                            }
-                        )
-                    }
-                }
-            }
-            IconButton(onClick = { TerminalHub.toggleShuffle() }) {
-                Icon(
-                    Icons.Filled.Shuffle,
-                    contentDescription = stringResource(R.string.player_shuffle),
-                    tint = if (shuffle) ACCENT else FG
-                )
-            }
-            IconButton(onClick = { TerminalHub.cycleRepeat() }) {
-                Icon(
-                    if (repeat == 2) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                    contentDescription = stringResource(
-                        when (repeat) {
-                            1 -> R.string.player_repeat_all
-                            2 -> R.string.player_repeat_one
-                            else -> R.string.player_repeat_off
-                        }
-                    ),
-                    tint = if (repeat == 0) FG else ACCENT
-                )
-            }
-        }
-        if (eqOpen) EqualizerDialog(onDismiss = { eqOpen = false })
-        if (queue.items.size > 1) {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
-                itemsIndexed(queue.items) { index, item ->
-                    val markedNow = index == marked
-                    val loadingNow = pendingIndex == index
-                    var rowMenu by remember { mutableStateOf(false) }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .zIndex(if (dragIndex == index) 1f else 0f)
-                            .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f }
-                            .background(if (markedNow) Color(0xFF1B241B) else Color.Transparent)
-                            .clickable { TerminalHub.jumpTo(index) }
-                            .padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "${index + 1}",
-                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MUTED),
-                            modifier = Modifier.width(32.dp)
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                item.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                style = TextStyle(
-                                    fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                                    color = if (markedNow) ACCENT else FG
-                                )
-                            )
-                            val detail = listOf(item.author, if (item.lengthSec > 0) lengthLabel(item.lengthSec) else "")
-                                .filter { it.isNotEmpty() }.joinToString(" \u00b7 ")
-                            if (detail.isNotEmpty()) {
-                                Text(
-                                    detail,
-                                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MUTED)
-                                )
-                            }
-                        }
-                        // A track chosen but not started yet: its video is still being found.
-                        if (loadingNow) {
-                            Text(
-                                "\u2026",
-                                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, color = ACCENT),
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
-                        }
-                        // The handle: dragging it moves the track. Each time the dragged row passes the middle of
-                        // its neighbour the two swap places and the drag goes on from the new place.
-                        Icon(
-                            Icons.Filled.DragHandle,
-                            contentDescription = stringResource(R.string.player_drag),
-                            tint = MUTED,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp).size(24.dp)
-                                .pointerInput(Unit) {
-                                    detectDragGestures(
-                                        onDragStart = {
-                                            dragIndex = index
-                                            dragOffset = 0f
-                                        },
-                                        onDragEnd = {
-                                            dragIndex = null
-                                            dragOffset = 0f
-                                        },
-                                        onDragCancel = {
-                                            dragIndex = null
-                                            dragOffset = 0f
-                                        },
-                                        onDrag = { change, amount ->
-                                            change.consume()
-                                            dragOffset += amount.y
-                                            val from = dragIndex ?: return@detectDragGestures
-                                            val visible = listState.layoutInfo.visibleItemsInfo
-                                            val me = visible.firstOrNull { it.index == from } ?: return@detectDragGestures
-                                            val center = me.offset + me.size / 2f + dragOffset
-                                            val over = visible.firstOrNull {
-                                                it.index != from && center >= it.offset && center <= it.offset + it.size
-                                            }
-                                            if (over != null) {
-                                                NativePlayback.move(from, over.index)
-                                                dragOffset += (me.offset - over.offset).toFloat()
-                                                dragIndex = over.index
-                                            }
-                                        }
-                                    )
-                                }
-                        )
-                        if (index != queue.index) {
-                            Box {
-                                IconButton(onClick = { rowMenu = true }) {
-                                    Icon(
-                                        Icons.Filled.MoreVert,
-                                        contentDescription = stringResource(R.string.client_more_options),
-                                        tint = MUTED
-                                    )
-                                }
-                                DropdownMenu(rowMenu, { rowMenu = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.player_queue_next)) },
-                                        onClick = {
-                                            rowMenu = false
-                                            NativePlayback.playNext(index)
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.player_queue_remove)) },
-                                        onClick = {
-                                            rowMenu = false
-                                            NativePlayback.removeAt(index)
-                                        }
-                                    )
-                                }
-                            }
-                        } else {
-                            Spacer(Modifier.width(16.dp))
-                        }
                     }
                 }
             }
