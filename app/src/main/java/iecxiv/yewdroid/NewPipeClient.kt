@@ -127,6 +127,8 @@ object NewPipeClient {
      * Native settings must be loaded before resolving. Formats are preferences, never conversion requests.
      * When no video with sound fits MAX_RES, LOWRES decides: "up" plays the lowest resolution above the limit,
      * "audio" respects the limit and plays the sound only (as the terminal side did).
+     * When YouTube offers no video with sound at all (only separate video and audio streams), the HLS manifest
+     * is played instead, so the video still shows; the player picks the quality and MAX_RES does not apply to it.
      */
     suspend fun resolve(videoId: String, wantVideo: Boolean): NpStream = withContext(Dispatchers.IO) {
         init()
@@ -146,6 +148,15 @@ object NewPipeClient {
             selectLowestAbove(videos.filter { height(it) > maxHeight }, videoFormat)
         } else null
         val video = preferredVideo ?: fallbackVideo
+        if (wantVideo && video == null && videos.isEmpty()) {
+            // No video with sound at all: the HLS manifest carries the video and the audio together.
+            val hls = runCatching { info.hlsUrl }.getOrNull().orEmpty()
+            if (hls.isNotBlank()) {
+                TerminalHub.onWrite("[streams] No video with sound offered: playing the HLS manifest")
+                return@withContext NpStream(hls, info.name.orEmpty(), info.uploaderName.orEmpty(),
+                    info.duration.coerceAtLeast(0).toInt(), true, info.relatedItems.mapNotNull(::toItem))
+            }
+        }
         if (wantVideo && preferredVideo == null) {
             val what = if (video != null) "playing at ${height(video)}p" else "playing audio only"
             TerminalHub.onWrite("[max_res] No stream up to ${maxHeight}p for this video: $what.")
