@@ -1,6 +1,8 @@
 package iecxiv.yewdroid
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -25,6 +27,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 
 private val BG = Color(0xFF0C0C0C)
 private val FG = Color(0xFFDCDFE4)
@@ -259,6 +263,9 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
     // Height (px) of the title, progress bar and controls block, which the artwork copies in landscape.
     var blockHeight by remember { mutableStateOf(0) }
     val density = LocalDensity.current
+    // How far (px) the video has been pulled down by the swipe that minimizes the player.
+    val swipe = remember { Animatable(0f) }
+    val swipeScope = rememberCoroutineScope()
     // Keeps the marked entry in view, so a change made with next or previous can be seen (not while dragging).
     LaunchedEffect(marked, queue.items.size) {
         if (dragIndex == null && marked in queue.items.indices) listState.animateScrollToItem(marked)
@@ -273,25 +280,42 @@ fun PlayerScreen(onClose: () -> Unit, onFullscreen: () -> Unit, modifier: Modifi
             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.player_minimize), tint = FG)
         }
         if (videoOn) {
-            Box(Modifier.fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
+            // Drawn above what comes below it, because the video slides down over it while it is dragged.
+            Box(
+                Modifier.fillMaxWidth().zIndex(1f).background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
                 val ratio = videoAspect.coerceIn(1f, 2.4f)
-                // Never more than a third of the screen height (see videoBoxModifier).
-                VideoSurface(videoBoxModifier(landscape, ratio))
-                // The video view does not pass touches on, so a transparent layer on top takes the swipe: dragging
-                // the video down minimizes the player, like the button above it does.
+                // Only the video moves. The layer that reads the finger below stays still: if it moved with the
+                // video, the finger position it reads would shift and the drag would jitter.
+                Box(Modifier.graphicsLayer { translationY = swipe.value }) {
+                    // Never more than a third of the screen height (see videoBoxModifier).
+                    VideoSurface(videoBoxModifier(landscape, ratio))
+                }
+                // The video view does not pass touches on, so a transparent layer on top takes the swipe. The
+                // video follows the finger; letting go past 80 dp minimizes the player, like the button above
+                // it does, and letting go before that (for example after pulling back up) brings it back.
                 Box(
                     Modifier.matchParentSize().pointerInput(onClose) {
-                        var dragged = 0f
+                        val closeAt = 80.dp.toPx()
+                        val flyTo = 200.dp.toPx()
                         detectVerticalDragGestures(
-                            onDragStart = { dragged = 0f },
+                            onDragStart = { swipeScope.launch { swipe.snapTo(0f) } },
                             onDragEnd = {
-                                if (dragged > 80.dp.toPx()) onClose()
-                                dragged = 0f
+                                swipeScope.launch {
+                                    if (swipe.value > closeAt) {
+                                        swipe.animateTo(flyTo, tween(120))
+                                        onClose()
+                                        swipe.snapTo(0f)
+                                    } else {
+                                        swipe.animateTo(0f, tween(150))
+                                    }
+                                }
                             },
-                            onDragCancel = { dragged = 0f },
+                            onDragCancel = { swipeScope.launch { swipe.animateTo(0f, tween(150)) } },
                             onVerticalDrag = { change, amount ->
                                 change.consume()
-                                dragged += amount
+                                swipeScope.launch { swipe.snapTo((swipe.value + amount).coerceAtLeast(0f)) }
                             }
                         )
                     }
